@@ -60,13 +60,13 @@ export const hub = {
             linkText: '批判作品',
         },
         {
-            status: 'STANDBY',
-            statusClass: 'planning',
+            status: 'ACTIVE',
+            statusClass: 'active',
             icon: 'fa-solid fa-baseball',
             title: '未来的遗迹',
-            description: '等待下一次的废墟重建。',
-            linkText: '等待数据注入',
-            disabled: true,
+            description: '園長做的棒球游戏《樱花棒球少女》。欢迎上场。',
+            href: '/games/sakura-baseball/',
+            linkText: '进入球场',
         },
     ],
 };

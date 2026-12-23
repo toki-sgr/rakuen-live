@@ -1,5 +1,5 @@
-// Copy published content and site imagery into dist/, so the deployed site can
-// serve the images and audio that frontmatter points at.
+// Copy published content, site imagery and standalone games into dist/, so the
+// deployed site can serve them as they are.
 //
 // Anything whose name starts with `_` is a working file — original exports,
 // drafts, notes. It stays out of the build.
@@ -7,7 +7,7 @@
 import fs from 'fs';
 import path from 'path';
 
-const DIRS = ['content', 'assets'];
+const DIRS = ['content', 'assets', 'games'];
 const PRIVATE_PREFIX = '_';
 
 function copyDir(src, dest) {

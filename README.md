@@ -107,6 +107,11 @@ npm run check
 
 它没有挂在 `npm run build` 上，是有意的 —— 部署构建不该依赖构建环境里有没有 Python。
 
+### 加一个小游戏
+
+放成 `games/<名字>/index.html`（自包含的单文件即可，构建时原样拷贝），
+再在 `data/site.js` 的 `hub.cards` 里加一张卡片，`href` 写 `/games/<名字>/`。
+
 ---
 
 ## 二、本地运行
