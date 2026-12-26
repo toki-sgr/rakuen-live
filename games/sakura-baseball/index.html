@@ -2416,6 +2416,9 @@ const runSpd = pl => 6.87 + pl.spd * 0.47;   // 全速，米/秒（spd 已含体
 // 起跑要几步才能加到全速。从站着跑一个垒，平均用时和以前一样；连跑两三个垒，后面几个垒会更快
 const RUN_TAU = 0.5;
 const tDist = (R, d) => { if (!(d > 0)) return 0; const V = R.spd, k = Math.max(0, 1 - (R.v || 0) / V) * RUN_TAU; let t = d / V + k * 0.8; t = d / V + k * (1 - Math.exp(-t / RUN_TAU)); return d / V + k * (1 - Math.exp(-t / RUN_TAU)); };
+// 冲过一垒、冲过本垒的人：前脚踩到垒包前沿就算到了，那一刻身体中心离垒位还有半米多。滑进去的人画的就是脚尖碰垒，不用另算
+const TOE = 0.55, toeOf = R => R.state !== 'run' || R.retreat || R.diveB ? 0 : R.slide ? R.forced ? 0.3 : 0 : R.batter && R.target === 1 || R.target === 4 && R.fin === 'thru' ? TOE : 0, bagT = R => tDist(R, Math.max(0, (1 - R.p) * BASE_D - toeOf(R)));
+const sec2 = x => Math.max(0.01, Math.abs(x)).toFixed(2) + ' 秒';
 const runIn = (V, t) => t > 0 ? V * (t - RUN_TAU * (1 - Math.exp(-t / RUN_TAU))) : 0;   // 从站着起跑，t 秒能跑多远
 const POSN = { DH: '指定打击', P: '投手', C: '捕手', '1B': '一垒手', '2B': '二垒手', '3B': '三垒手', SS: '游击手', LF: '左外野', CF: '中外野', RF: '右外野' };
 const PICON = { fast: '🔥', slow: '🐢', curve: '🌀' };
@@ -3648,6 +3651,13 @@ let GTON = [1, 1];   // 最近一次算步态时，右脚、左脚是不是踩�
 const mix3 = (L, e1, e2, i, j) => { const a = L[0][i], b = L[1][i], c = L[2][i]; const p = lerp(a[j], b[j], e1); return lerp(p, c[j], e2); };
 function herm(K, w, k, m0, m1) { let i = 0; while (i < K.length - 2 && w > K[i + 1][0]) i++; const A = K[i], B = K[i + 1], h = B[0] - A[0], t = clamp((w - A[0]) / h, 0, 1), C = K[i - 1], D = K[i + 2], a = C ? (B[k] - C[k]) / (B[0] - C[0]) * h : m0 * h, b = D ? (D[k] - A[k]) / (D[0] - A[0]) * h : m1 * h, t2 = t * t, t3 = t2 * t; return (2 * t3 - 3 * t2 + 1) * A[k] + (t3 - 2 * t2 + t) * a + (3 * t2 - 2 * t3) * B[k] + (t3 - t2) * b; }
 // u 步伐进度，v 速度（米/秒），acc 加速度，act 动作名，s 身高比例。o 写入姿势
+function bagStep(P, A) {
+  const c = Math.cos(A.yaw), n = Math.sin(A.yaw), s = A.s || 1; for (let i = 1; i < 4; i++) {
+    const bx = BASES[i][0] - (i === 2 ? 0 : Math.sign(BASES[i][0]) * 0.2), bz = BASES[i][1]; if (Math.abs(A.x - bx) > 1.4 || Math.abs(A.z - bz) > 1.4) continue;
+    for (const f of [12, 17]) { const x = P[f], z = P[f + 2], dx = A.x + (x * c + z * n) * s - bx, dz = A.z + (z * c - x * n) * s - bz, d = Math.max(Math.abs(dx + dz), Math.abs(dx - dz)) * 0.7071, k = clamp((0.33 - d) / 0.09, 0, 1); if (k > 0) P[f + 1] = Math.max(P[f + 1], 0.085 * k / s); }
+    return;
+  }
+}
 function gaitPose(o, u, v, acc, act, glove, s = 1) {
   o.set(P_BASE); const sv = act === 'run' ? Math.max(v, 3) : act === 'trot' ? clamp(v, 1.8, 4.4) : v, e1 = clamp((sv - 1.3) / 1.3, 0, 1), e2 = clamp((sv - 2.8) / 3.8, 0, 1), st = strideOf(v) / s, S = j => lerp(lerp(STN[0][j], STN[1][j], e1), STN[2][j], e2), zf = S(0), tr = Math.min(S(1), st * 0.62), duty = tr / st, pOff = S(2), pOn = S(3);
   const L = clamp(lerp(lerp(2, 5, e1), 12, e2) + clamp((acc || 0) * (act === 'trot' ? 0.8 : 2), -11, 23), -8, 34) * D2R, hz = -0.015 - Math.sin(L) * 0.06, bA = lerp(0.011, -0.021, e1);
@@ -3843,7 +3853,7 @@ const People = {
   prepare(list, dt) {
     this.frame++; const wv = windVec(); for (const A of list) {
       let st = this.st.get(A.id); if (!st) { st = { yaw: A.yaw, act: '', bt: 9, P: Float32Array.from(P_BASE), from: new Float32Array(PN), blink: 1 + Math.random() * 3, u: 0 }; this.st.set(A.id, st); } st.f = this.frame;
-      if (!A.L) A.L = this.look(A.pl, A.team); A.T = A.team === 'ump' ? umpKit() : teamT(A.pl && A.pl.uni ? 'k:' + A.pl.uni : A.team); A.lefty = !!A.lefty; A.s = (A.scale || 1) * (A.pl ? sizeOf(A.pl) : 1.02); A.wind = PARK.dome ? null : wv; const mv = st.x == null ? 0 : Math.hypot(A.x - st.x, A.z - st.z), jump = mv > (A.id === 'P' && st.act.startsWith('pitch') ? 6 : 2.5); if (!jump) { if (dt > 0) { const k = 1 - Math.exp(-dt * 14), s0 = st.spd || 0; st.vx = lerp(st.vx || 0, st.x == null ? 0 : (A.x - st.x) / dt, k); st.vz = lerp(st.vz || 0, st.z == null ? 0 : (A.z - st.z) / dt, k); st.spd = Math.hypot(st.vx, st.vz); st.acc = lerp(st.acc || 0, (st.spd - s0) / dt, 1 - Math.exp(-dt * 9)); if (st.spd > 0.6) st.moved = true; } st.gu = (st.gu ?? (A.pl ? A.pl.no * 0.13 : 0)) + mv / strideOf(st.spd || 0); } if (A.phs == null) A.phs = st.gu || 0; A.v = A.gv ?? (st.spd || 0); if (jump || A.snap) { st.ch = null; st.hq = null; st.lw = 0; st.bt = 9; st.yaw = A.yaw; st.ft = null; st.gw = 0; st.hd = 0; if (jump) { st.vx = st.vz = st.spd = st.acc = 0; } }
+      if (!A.L) A.L = this.look(A.pl, A.team); A.T = A.team === 'ump' ? umpKit() : teamT(A.pl && A.pl.uni ? 'k:' + A.pl.uni : A.team); A.lefty = !!A.lefty; A.s = (A.scale || 1) * (A.pl ? sizeOf(A.pl) : 1.02); A.wind = PARK.dome ? null : wv; const mv = st.x == null ? 0 : Math.hypot(A.x - st.x, A.z - st.z), jump = mv > (A.id === 'P' && st.act.startsWith('pitch') ? 6 : 2.5); if (!jump) { if (dt > 0) { const k = 1 - Math.exp(-dt * 14), s0 = st.spd || 0; st.vx = lerp(st.vx || 0, st.x == null ? 0 : (A.x - st.x) / dt, k); st.vz = lerp(st.vz || 0, st.z == null ? 0 : (A.z - st.z) / dt, k); st.spd = Math.hypot(st.vx, st.vz); st.acc = lerp(st.acc || 0, (st.spd - s0) / dt, 1 - Math.exp(-dt * 9)); if (st.spd > 0.6) st.moved = true; } const sl = strideOf(st.spd || 0); let dg = mv / sl; if (A.aim > 0 && st.gu != null) { const n = (A.aim + mv) / sl, e = Math.round((st.gu + n) * 2) / 2 - st.gu; dg *= clamp(e / Math.max(0.03, n), 0.86, 1.16); } st.gu = (st.gu ?? (A.pl ? A.pl.no * 0.13 : 0)) + dg; } if (A.phs == null) A.phs = st.gu || 0; A.v = A.gv ?? (st.spd || 0); if (jump || A.snap) { st.ch = null; st.hq = null; st.lw = 0; st.bt = 9; st.yaw = A.yaw; st.ft = null; st.gw = 0; st.hd = 0; if (jump) { st.vx = st.vz = st.spd = st.acc = 0; } }
       if (GAITS.has(A.act) && !A.snapYaw && !jump && st.spd > 0.9) { const m = Math.atan2(st.vx, st.vz), d = angD(m - A.yaw), k = sm01((st.spd - 0.9) / 0.9); if (Math.abs(d) > 0.2) A.yaw += d * k; }
       const yw0 = st.yaw; let dy = A.yaw - st.yaw; while (dy > Math.PI) dy -= 6.28318; while (dy < -Math.PI) dy += 6.28318; { const w = (A.turn || 14) >= 18 ? 12.5 : 9; st.yaw += A.snapYaw || jump || A.snap ? dy : clamp(dy * (1 - Math.exp(-dt * (A.turn || 14))), -w * dt, w * dt); } A.yaw = st.yaw; st.px = st.x ?? A.x; st.pz = st.z ?? A.z; st.x = A.x; st.z = A.z;
       const key = A.act + (A.act === 'bat' && A.u != null ? 'S' : '') + (A.lefty ? 'L' : ''); if (st.act !== key) { st.from.set(st.P); if (st.act.startsWith('pitch') && !jump) shiftPose(st.from, { x: st.px, z: st.pz, yaw: st.yaw, yaw0: yw0 }, A); st.bt = st.act && !jump && !A.snap ? 0 : 9; st.bT = st.act.startsWith('pitch') && !key.startsWith('pitch') ? Math.max(A.blend ?? 0.14, 0.3) : A.blend ?? 0.14; st.act = key; } st.bt += dt; if (GAITS.has(A.act) && !st.wasG && st.ft && !A.snap && !jump && st.spd > 0.05) { const d = [Math.sin(A.yaw), Math.cos(A.yaw)], a = st.ft.map(q => (q.x - A.x) * d[0] + (q.z - A.z) * d[1]), du = strideOf(A.v), k = a[0] <= a[1] ? 0 : 1; st.gu = 0.55 * Math.min(0.62, lerp(0.64, 0.58, clamp((A.v - 1.3) / 1.3, 0, 1)) / du) + ((A.lefty && !A.noMirror ? 1 - k : k) ? 0.5 : 0); A.phs = st.gu; } const P = st.P; this.pose(A, st, dt, P); if (A.lefty && !A.noMirror) { mirrorPose(P); if (st.gOn) st.gOn = [st.gOn[1], st.gOn[0]]; } st.gP = st.gOn ? P.slice(12, 22) : null; if (A.post) A.post(P, st); if (st.bt < st.bT) { const k = st.bt / st.bT, e = k * k * (3 - 2 * k), b43 = [P[43], P[44], P[45]]; lerpPose(st.from, P, e, P); if (Math.hypot(P[43], P[44], P[45]) < 0.2) { P[43] = b43[0]; P[44] = b43[1]; P[45] = b43[2]; } }
@@ -3930,7 +3940,7 @@ People.pose = function (A, st, dt, P) {
     case 'hurt': P.set(HURT[A.dk]); P[0] += Math.sin(t * 9) * 0.008; P[7] += Math.sin(t * 5) * 0.02; break;
     case 'bunt': P.set(K_BUNT); if (A.aimL) { P[41] = clamp(A.aimL[1] - 0.03, 0.5, 1.2); P[1] -= clamp(0.85 - A.aimL[1], 0, 0.3) * 0.7; } P[1] += br; break;
     case 'throw': evalClip(K_THROW, clamp(A.u, 0, 1), P); break;
-    case 'run': gaitPose(P, A.phs, A.v < 0.5 && !st.moved ? 6 : A.v, A.ga ?? st.acc, 'run', A.glove, A.s); if (A.hold) { P[22] = 0.1; P[23] = 1.0; P[24] = 0.24; } break;
+    case 'run': gaitPose(P, A.phs, A.v < 0.5 && !st.moved ? 6 : A.v, A.ga ?? st.acc, 'run', A.glove, A.s); if (A.id[0] === 'R') bagStep(P, A); if (A.hold) { P[22] = 0.1; P[23] = 1.0; P[24] = 0.24; } break;
     case 'trot': gaitPose(P, A.phs, A.v < 0.3 && !st.moved ? 3 : A.v, A.ga ?? st.acc, 'trot', A.glove, A.s); if (A.wave) { P[22] = 0.24; P[23] = 1.52 + Math.sin(t * 7) * 0.03; P[24] = 0.12; P[25] = 0.8; P[26] = 0.3; P[27] = 0; } break;
     case 'walk': gaitPose(P, A.phs, A.v < 0.3 && !st.moved ? 1.3 : A.v, st.acc, 'walk', A.glove, A.s); if (A.bat) { P[40] = 0.25; P[41] = 0.71; P[42] = 0.03 + Math.sin((A.phs || 0) * 6.2832) * 0.035; P[43] = 0.12; P[44] = -0.42; P[45] = 0.88; A.oneH = 1; A.fh = A.lefty ? 0 : 1; } break;
     case 'uclip': { const C = UCL[A.ck], u = clamp(A.u, 0, 1); evalClip(C.K, u, P); P[52] = P[52] > 0.5 ? 1 : 0; P[53] = P[53] > 0.5 ? 1 : 0; if (C.fx) C.fx(P, u, A); break; }
@@ -3955,7 +3965,7 @@ People.pose = function (A, st, dt, P) {
 // ---------- 场景编排：把比赛里的人、球、道具变成三维演员 ----------
 const S3 = { list: [], ball: null, po: 0, swing: null, tips: [], bat: null, ret: null, dt: 0, landT: 0, offB: {}, str: {}, sld: {} };
 // 传一垒封杀打者、球又传得准：一垒手可以伸展去接
-const canStr = (pl, b) => b.base === 1 && !!b.to && b.to[1] < 1.7 && Math.hypot(b.to[0] - BASES[1][0], b.to[2] - BASES[1][1]) < 0.5 && pl.runners.some(R => (R.batter || R.mustReturn === 1) && R.state === 'run' && R.target === 1);
+const canStr = (pl, b) => b.base === 1 && !!b.to && b.to[1] < 1.7 && Math.hypot(b.to[0] - BASES[1][0], b.to[2] - BASES[1][1]) < 0.5 && pl.runners.some(R => (R.batter || R.mustReturn === 1) && R.state === 'run' && R.target === 1 || R.batter && R.state === 'stay' && R.base === 1 && R.thru && pl.t - R.arriveT < 0.4);
 const strOn = (k, t) => S3.str[k] != null && t >= S3.str[k] - 0.001 && t - S3.str[k] < 0.62;
 const _yaw = (x0, z0, x1, z1) => Math.atan2(x1 - x0, z1 - z0), PITCH_S = 1.05, HOLD_U = 0.27;
 const man = (id, o) => { const A = { id, x: 0, y: 0, z: 0, yaw: 0, act: 'stand', ...o }; S3.list.push(A); return A; };
@@ -4218,7 +4228,7 @@ function runnerMan(R) {
   const run = R.state === 'run' && t >= R.t0;
   if (R.batter && R.from === 0 && R.base === 0) { const k = 1 - clamp(R.p * BASE_D / 9, 0, 1), bs = batSide(R.pl); o.x += bs * 0.95 * k * k; o.z += 0.05 * k; }
   if (R.slide) { toBag(R, o, 0.74, 2.6); o.act = 'slide'; o.yaw = RUN_YAW(R); o.mood = 'effort'; o.blend = 0.12; o.snapYaw = true; SL[R.orig] = { t, pl: R.pl, x: o.x, z: o.z, yaw: o.yaw }; }
-  else if (run || R.pickle) { const hr = pl.hr, trot = hr && pl.hrShow; o.act = trot ? 'trot' : 'run'; o.wave = trot && R.batter; o.yaw = R.pickle && R.pu < 0 ? RUN_YAW(R) + Math.PI : R.yw != null && !R.pickle ? R.yw : RUN_YAW(R); if (hr) o.mood = 'happy'; else o.mood = 'effort'; o.lookK = R.batter && R.target === 1 ? 0 : 0.5;  }
+  else if (run || R.pickle) { const hr = pl.hr, trot = hr && pl.hrShow; o.act = trot ? 'trot' : 'run'; o.wave = trot && R.batter; o.yaw = R.pickle && R.pu < 0 ? RUN_YAW(R) + Math.PI : R.yw != null && !R.pickle ? R.yw : RUN_YAW(R); if (hr) o.mood = 'happy'; else o.mood = 'effort'; o.lookK = R.batter && R.target === 1 ? 0 : 0.5; if (run && !hr && toeOf(R)) { const a = (1 - R.p) * BASE_D - TOE; if (a < 13) o.aim = a; } }
   else if (R.cst) { const c = R.cst, vx = c.vx * Math.exp(-(t - c.t) / 0.55), vz = c.vz * Math.exp(-(t - c.t) / 0.55), v = Math.hypot(vx, vz); o.act = v > 2.8 ? 'run' : v > 0.7 ? 'walk' : 'stand'; if (v > 0.7) o.yaw = Math.atan2(vx, vz); o.mood = 'normal'; o.turn = 9; }
   else if (R.state === 'stay' && R.thru && R.va > 3 && !pl.hr && overRun(R, o, t, THR_T, THR_B)) o.mood = pl.done && !pl.foul ? 'normal' : 'focus';
   else if (R.state === 'stay') { if (!R.batter && !pl.dead && !pl.done && !pl.steal && !pl.loose && R.base === R.orig && R.base < 4 && t < 0.5) { const A = BASES[R.base], N = BASES[R.base + 1], u = ld2(R.pl, R.base) * (1 - sm01((t - 0.12) / 0.38)) / BASE_D; o.x = lerp(A[0], N[0], u); o.z = lerp(A[1], N[1], u); } o.act = b.state === 'loose' && !pl.dead ? 'lead' : 'stand'; o.pose3 = 0; if (pl.done && !pl.foul && !pl.hr) o.mood = 'normal'; }
@@ -6129,12 +6139,13 @@ function drawTwin() {
   }
   ctx.restore();
 }
+const clTxt = pl => !pl.close || pl.clM == null || pl.hr || pl.flyOut ? '' : pl.clM > 0 ? `，球早到 ${sec2(pl.clM)}` : pl.clM > -0.005 ? '，同时到算安全' : `，脚先到 ${sec2(pl.clM)}`;
 function startReplay(pl) {
   pl.replayed = true; const fr = pl.rec, last = fr[fr.length - 1].t, end = pl.hr ? Math.min(last, pl.hrT + Math.max(1.5, (pl.hrFT || 0) + 0.9)) : Math.min(last, Math.max(pl.keyT ?? last, pl.t > 0 ? 0 : 0) + 1.2), segs = replayPlan(pl, end); if (!segs.length) return REEL ? reelNext() : finishPlay();
   if (pitch && pitch.hitAt != null) { const q = pitchPos(pitch, pitch.hitAt); pl.cp = { x: q.x, y: q.y }; }
   game.sting = 1; replay = { src: pl, frames: fr, segs, si: 0, t: segs[0].a, i: 0, rt: 0, k: 0.4, pre: segs[0].a < 0, cam: null };
   phase = 'replay'; setView('replay'); document.body.classList.add('lbx');
-  $('rtag').innerHTML = `<i></i><b>回放</b><span>${pl.hl}</span><em id="rspd"></em>`; $('banner').classList.remove('show'); $('statcast').classList.remove('show'); $('comm').classList.remove('show'); updateUI(); setReplayFrame(0); castReplay(pl);
+  $('rtag').innerHTML = `<i></i><b>回放</b><span>${pl.hl}${clTxt(pl)}</span><em id="rspd"></em>`; $('banner').classList.remove('show'); $('statcast').classList.remove('show'); $('comm').classList.remove('show'); updateUI(); setReplayFrame(0); castReplay(pl);
 }
 function setReplayFrame() {
   const R = replay, t = R.t; R.pre = t < 0; if (!R.pre) { while (R.i < R.frames.length - 2 && R.frames[R.i + 1].t <= t) R.i++; while (R.i > 0 && R.frames[R.i].t > t) R.i--; const A = R.frames[R.i], B = R.frames[R.i + 1]; play = mixSnap(A, B, B ? clamp((t - A.t) / Math.max(1e-4, B.t - A.t), 0, 1) : 0); }
@@ -7500,12 +7511,12 @@ function basePopup(i, text, col) {
   const q = BASES[i]; popAt(text, q[0], 2.2, q[1], col, 0.75);
 }
 function coastStop(pl, o) { const A = BASES[o.from], B = BASES[o.target], v = o.state === 'run' || o.state === 'round' ? (o.v ?? o.spd) : 0; o.cst = { x: o.x, z: o.z, vx: (B[0] - A[0]) / BASE_D * v, vz: (B[1] - A[1]) / BASE_D * v, t: pl.t }; o.state = 'stay'; }
-function recordRunnerOut(pl, R, how, base) {
+function recordRunnerOut(pl, R, how, base, tl) {
   if (R.state === 'out') return; if (R.ov && R.over) R.outV = null;
   if (R.state === 'run' && !R.slide && R.from !== R.target) { const A = BASES[R.from], B = BASES[R.target]; { const v = Math.max(0, R.v ?? R.spd); R.outV = [(B[0] - A[0]) / BASE_D * v, (B[1] - A[1]) / BASE_D * v]; } }
   R.state = 'out'; R.outT = pl.t; game.outs++;
   pl.outsMade.push({ R, how, base, ov: how === 'tag' && (R.over || R.ov) ? R.over === 2 || R.slide ? 2 : 1 : 0, seq: pl.seq.slice() });
-  pl.uc = { base, out: true, t: pl.t }; umpOut(pl, base, how); basePopup(base, how === 'tag' ? '触杀出局！' : how === 'force' ? '封杀出局！' : '出局！', '#fca5a5');
+  pl.uc = { base, out: true, t: pl.t }; umpOut(pl, base, how); basePopup(base, how === 'tag' ? '触杀出局！' : how === 'force' ? tl != null && tl < 0.15 ? `球早到 ${sec2(tl)}，出局！` : '封杀出局！' : '出局！', '#fca5a5');
   // 被封杀跑者后面跟着的人出局 → 前面的跑者不再被封杀
   for (const o of pl.runners) if (o !== R && o.orig > R.orig) o.forced = false;
   if (R.batter) for (const o of pl.runners) o.forced = false;
@@ -7517,6 +7528,11 @@ function recordRunnerOut(pl, R, how, base) {
     else payRuns(pl, true);
     for (const o of pl.runners) if (o.state === 'run' || o.state === 'round' || o.state === 'half') coastStop(pl, o);
   }
+}
+// 安全：脚比球早到 e 秒
+function safeCall(pl, R, base, e) {
+  R.sfB = base; if (e < 0.2) { slowmo = 0.7; pl.close = true; pl.closeT = pl.t; pl.clM = -e; } if (R.batter && base === 1) pl.lateE = e;
+  pl.uc = { base, out: false, t: pl.t }; umpSafe(pl, base); basePopup(base, e < 0.005 ? '同时到，安全！' : e < 0.15 ? `脚先到 ${sec2(e)}，安全！` : '安全上垒！', '#bbf7d0');
 }
 // 球到了某个垒（传到或守备员自己踩垒）
 function baseTouch(pl, key, base) {
@@ -7532,13 +7548,16 @@ function baseTouch(pl, key, base) {
     }
     if (R.state === 'run' && R.target === base) {
       const left = (1 - R.p) * BASE_D;
-      if (R.forced && !R.retreat) { if (tDist(R, left) < 0.25) { slowmo = 0.7; pl.close = true; pl.closeT = pl.t; } recordRunnerOut(pl, R, 'force', base); continue; }
+      if (R.forced && !R.retreat) {
+        const tl = bagT(R); if (tl <= 0) { safeCall(pl, R, base, (toeOf(R) - left) / Math.max(4, R.v || 8)); continue; }   // 脚已经踩在垒包上：安全。同时到也算安全
+        if (tl < 0.25) { slowmo = 0.7; pl.close = true; pl.closeT = pl.t; pl.clM = tl; } recordRunnerOut(pl, R, 'force', base, tl); continue;
+      }
       // 不是封杀：光踩垒没用，要拿球等跑者过来、碰到身体才算出局
       if (!R.pickle && !pl.pickle && left > 7 && !shutOff(pl, R.from, R) && R.from !== 0 && startPickle(pl, R, key)) continue;
       if (!F.tagR || left < (1 - F.tagR.p) * BASE_D) { F.tagR = R; F.tagB = base; F.tagT = pl.t + 0.06 + 0.12 * (1 - fskill(F.pl)) + (F.key === pl.ball.recv ? (base === 4 ? HMT.tag : 0.24) * Math.max(0, Math.abs(pl.ball.off || 0) - 0.2) : 0); const o = BASES[R.from], q = BASES[base], d = dist2(o[0], o[1], q[0], q[1]); F.tx = q[0] + (o[0] - q[0]) / d * 0.3; F.tz = q[1] + (o[1] - q[1]) / d * 0.3; }
       continue;
     }
-    if (R.state === 'stay' && R.base === base && R.arriveT != null && pl.t - R.arriveT < 0.35 && base !== 4) { if (pl.t - R.arriveT < 0.2) { slowmo = 0.7; pl.close = true; pl.closeT = pl.t; } pl.uc = { base, out: false, t: pl.t }; umpSafe(pl, base); basePopup(base, '安全上垒！', '#bbf7d0'); R.arriveT = null; }
+    if (R.state === 'stay' && R.base === base && R.arriveT != null && base !== 4 && R.sfB !== base) { const e = pl.t - R.arriveT + (R.thru ? TOE / Math.max(4, R.va || 8) : 0); if (e < (R.batter && base === 1 ? 0.8 : 0.35)) safeCall(pl, R, base, e); }
   }
 }
 // 每一帧检查触杀：拿球的人碰到离垒的跑者
@@ -7550,10 +7569,10 @@ function tagStep(pl) {
   else if (T && dist2(F.x, F.z, T.x, T.z) < 4) { F.pose = 'tag'; F.poseT = pl.t; F.dir = Math.sign(T.x - F.x) || 1; }
   for (const R of pl.runners) {
     if (!['run', 'round', 'half'].includes(R.state) || R.pickle || R.noTag || pl.t < R.t0 + 0.2 || pl.t < F.heldT + 0.06 || F.tagR === R && pl.t < F.tagT) continue;
-    const left = (1 - R.p) * BASE_D; if (R.over === 2 && pl.t - R.roundT < 0.22 || R.p * BASE_D < (R.over ? 0.22 : R.state === 'round' ? 0.5 : 0.9) || left < 0.3 && R.state === 'run' || dist2(F.x, F.z, R.x, R.z) > 0.95) continue;
+    const left = (1 - R.p) * BASE_D; if (R.over === 2 && pl.t - R.roundT < 0.22 || R.p * BASE_D < (R.over ? 0.22 : R.state === 'round' ? 0.5 : 0.9) || left < Math.max(0.3, toeOf(R)) && R.state === 'run' || dist2(F.x, F.z, R.x, R.z) > 0.95) continue;
     const tight = F.tagR === R && pl.t - F.heldT < 0.35 && !R.over && !R.ov;
     if (tight && Math.random() < clamp(0.08 + (R.pl.r.spd - 60) / 400 - (F.pl.r.fld - 60) / 500, 0.02, 0.18)) { R.noTag = true; slowmo = 0.7; basePopup(R.target, '滑垒躲开了！', '#bbf7d0'); continue; }
-    if (tight) { slowmo = 0.7; pl.close = true; pl.closeT = pl.t; }
+    if (tight) { slowmo = 0.7; pl.close = true; pl.closeT = pl.t; pl.clM = null; }
     F.pose = 'tag'; F.poseT = pl.t; F.dir = Math.sign(R.x - F.x) || 1; SFX.mitt(); const ovr = R.over || R.ov;
     recordRunnerOut(pl, R, R.mustReturn != null ? 'double' : R.forced && !R.retreat ? 'force' : 'tag', R.state === 'round' ? R.base : R.target); if (ovr) { pl.ovOut = R.pl.name; if (!game.auto) banner(R.slide || ovr === 2 ? '滑过头了！' : '冲过头了！', `${R.pl.name}离开垒包，被触杀出局`, 1.7, '#fca5a5'); } F.tagR = null; F.runTo = null; F.decideAt = pl.t + 0.25; if (pl.done) return;
   }
@@ -7725,24 +7744,37 @@ function styleT(pl, F) {
 const humT = (F, k) => clamp(randn(), -1.8, 2.2) * k * (1.3 - 0.5 * fskill(F.pl));
 // 把握 = 实际会成的比例。封杀看谁先到；触杀还要接到球以后碰到人；跑者没过半、还能掉头的，多半是被逼回去。数字是用几千次传球的真实结果量出来的
 // 每组：[五成把握时的时间差, 球已经在手上时的斜率, 还没拿到球时的斜率]
-const POC = { f: [-0.05, 0.035, 0.07], t: [0.02, 0.08, 0.11], u: [-0.1, 0.045, 0.075] }, outP = (m, k, sure) => { const c = POC[k]; return 1 / (1 + Math.exp(-(m - c[0]) / c[sure ? 1 : 2])); };
+const POC = { f: [-0.04, 0.03, 0.065], t: [0.02, 0.08, 0.11], u: [-0.1, 0.045, 0.075] }, outP = (m, k, sure) => { const c = POC[k]; return 1 / (1 + Math.exp(-(m - c[0]) / c[sure ? 1 : 2])); };
 function throwPlans(pl, F, at) {   // at：还没拿到球时，按预计拿球的位置和时间来算
   const x0 = at ? at.x : F.x, z0 = at ? at.z : F.z, dt0 = at ? at.dt : 0;
   const out2 = game.outs >= 2, def = defense(), lead = leadOf(def), late = game.inning >= game.maxInn - 1, c = [], B = pl.runners.find(r => r.batter);
-  const left = R => { const back = R.state === 'round', m = back ? R.p * BASE_D : (1 - R.p) * BASE_D + (R.mustReturn != null ? Math.max(0, R.from - 1 - R.mustReturn) * BASE_D : 0); return tDist(back ? { spd: R.spd, v: -(R.v || 0) } : R, m) + (back ? 0.1 : 0) + (R.batter && pl.t < R.t0 ? R.t0 - pl.t : 0); };
+  const left = R => { const back = R.state === 'round', m = back ? R.p * BASE_D : (1 - R.p) * BASE_D - toeOf(R) + (R.mustReturn != null ? Math.max(0, R.from - 1 - R.mustReturn) * BASE_D : 0); return tDist(back ? { spd: R.spd, v: -(R.v || 0) } : R, m) + (back ? 0.1 : 0) + (R.batter && pl.t < R.t0 ? R.t0 - pl.t : 0); };
   const home = isBot() && game.inning >= game.maxInn && lead <= 0 ? 4 : late && Math.abs(lead) <= 1 ? 1.7 : lead >= 4 ? 0.62 : 1.2;   // 再见分无论如何要守住；大幅领先时用一分换出局
   for (const R of pl.runners) {
     if ((R.state !== 'run' && R.state !== 'round') || R.pickle || at && at.skip === R) continue; const back = R.state === 'round', base = back ? R.base : R.mustReturn != null ? R.mustReturn : R.target; if (!base) continue;
-    const q = BASES[base], d = dist2(x0, z0, q[0], q[1]), tSelf = d / F.spd + 0.12, ck = pl.cover && pl.cover[base]; let tThrow = 1e9, gn = 0; if (ck && ck !== F.key) { const C = pl.fielders[ck], tt = throwTime(d, F.pl, base === 4), tc = dist2(C.x, C.z, q[0], q[1]) / C.spd + (C.v > 2 || dist2(C.x, C.z, q[0], q[1]) < 1.2 ? 0 : 0.13); tThrow = Math.max(tt, tc) + 0.05; gn = clamp(tt - tc, 0, at && at.g || 0); }
+    const q = BASES[base], d = dist2(x0, z0, q[0], q[1]), tSelf = d / F.spd + 0.12, ck = pl.cover && pl.cover[base]; let tThrow = 1e9, gn = 0; if (ck && ck !== F.key) { const C = pl.fielders[ck], tt = throwTime(d, F.pl, base === 4), tc = dist2(C.x, C.z, q[0], q[1]) / C.spd + (C.v > 2 || dist2(C.x, C.z, q[0], q[1]) < 1.2 ? 0 : 0.13); tThrow = Math.max((base === 1 && toFirst(R) ? tt * glK(d) : tt) + (base === 2 ? turn2(pl, F, x0, z0) : 0), tc) + 0.05; gn = clamp(tt - tc, 0, at && at.g || 0); }
     const self = tSelf <= tThrow || d < 4, force = R.forced || R.mustReturn != null, tB = self ? tSelf : tThrow, m = left(R) - tB - dt0 - (force ? 0 : 0.2);
     let w = out2 ? (force ? 1 : 0.92) : { 1: 0.44, 2: 0.62, 3: 0.8, 4: home }[base], dp = 0;
     if (out2 && !force && base !== 4 && pl.runners.some(o => o !== R && o.state === 'run' && o.target === 4 && left(o) < tB + 0.15)) w = 0.7;   // 触杀前那一分会算
-    const turn = !force && !back && R.p < 0.45 && R.from > 0 && !shutOff(pl, R.from, R) && !(R.want != null && myRun(pl)), pO = u => outP(u, force ? 'f' : turn ? 'u' : 't', !at || F.hasBall), Z = self ? null : thSty(F, d, m, gn, F.hasBall && F.qkd || 0, w, pO), p = Z ? Z.p : pO(m); if (p < 0.22 && !at) continue;
+    const turn = !force && !back && R.p < 0.45 && R.from > 0 && !shutOff(pl, R.from, R) && !(R.want != null && myRun(pl)), pO = u => outP(u, force ? 'f' : turn ? 'u' : 't', !at || F.hasBall), Z = self ? null : thSty(F, d, m, gn, F.hasBall && F.qkd || 0, w, pO), p = Z ? Z.p : pO(m), late = p < 0.22 && base === 1 && !!R.batter && force && !OF.includes(F.key) && d < 48 && !pl.loose && !pl.steal; if (p < 0.22 && !at && !late) continue;
     // 先抓前位跑者，再转传一垒：两个都来得及就有加分
-    if (!out2 && force && B && B !== R && B.state === 'run' && B.target === 1 && base > 1) { const T1 = BASES[1], C = self ? F : pl.fielders[ck], turn = tB + transferT(C.pl) * 0.8 + 0.45 + (self ? 0.1 : pvLate(pl, C, tB)) + throwTime(dist2(q[0], q[1], T1[0], T1[1]), C.pl); dp = p * pOutOf(left(B) - turn) * 0.62; }
-    c.push({ ...Z, m, turn, dp, R, base, self, ck, p, v: p * w + dp - (self ? 0 : d > 45 ? 0.05 : 0.015) - (1 - p) * (base === 1 ? 0.05 : 0.14) });
+    if (!out2 && force && B && B !== R && B.state === 'run' && B.target === 1 && base > 1) { const T1 = BASES[1], C = self ? F : pl.fielders[ck], turn = tB + transferT(C.pl) * 0.8 + 0.45 + (self ? 0.1 : pvLate(pl, C, tB)) + throwTime(dist2(q[0], q[1], T1[0], T1[1]), C.pl) * glK(dist2(q[0], q[1], T1[0], T1[1])); dp = p * pOutOf(left(B) - turn) * 0.62; }
+    c.push({ ...Z, m, late, turn, dp, R, base, self, ck, p, v: p * w + dp - (self ? 0 : d > 45 ? 0.05 : 0.015) - (1 - p) * (base === 1 ? 0.05 : 0.14) });
   }
   return c.sort((a, b) => b.v - a.v);
+}
+// 传二垒之前要转多久：投手投完球脸朝本垒，得整个人转过来；二垒手往一垒方向追过去的，也要刹住再转回来
+const TRN2 = { P: 0.5, '2B': 0.3 };
+function turn2(pl, F, x, z) {
+  if (F.tn || pl.bunt || pl.steal || pl.loose || pl.pick || pl.outsMade.length || pl.nThrow || !TRN2[F.key]) return 0; const s = 1.2 - 0.35 * fskill(F.pl), p0 = F.st || POS[F.key], q = BASES[2];
+  return TRN2[F.key] * s * (F.key === 'P' ? 1 : clamp((dist2(x, z, q[0], q[1]) - dist2(p0[0], p0[1], q[0], q[1]) + 0.5) / 4, 0, 1));
+}
+function turnWait(pl, F) { const w = turn2(pl, F, F.x, F.z); F.tn = 1; if (w < 0.04) return false; F.decideAt = pl.t + w; F.wK = null; return true; }
+// 多半来不及，也传过去试一下：她估时间本来就有误差，对方也可能踩空、滑倒。只有差了半秒以上（跑者早就踩过垒包了），或者三垒有人等着这一传，才拿住
+const LATE = 0.5;
+function lateOne(pl, F, L) {
+  const q = L.find(z => z.late); if (!q || q.self && q.m < -0.3) return null; if (F.ey == null) F.ey = clamp(randn(), -2, 2) * (0.06 + 0.06 * (1 - fskill(F.pl)));
+  const risk = game.outs < 2 && pl.runners.some(o => o !== q.R && (o.state === 'round' || o.state === 'half' || o.state === 'stay' && o.base === 3)); return q.m + F.ey > (risk ? -0.2 : -LATE) ? q : null;
 }
 // 两名跑者不能同占一垒：后面的跑者要让前面的，退回上一垒；退不了就由前面的人往前跑
 function sortTraffic(pl) {
@@ -7761,31 +7793,37 @@ function sortTraffic(pl) {
 const lastLeg = (pl, x, z, k) => { const d = Math.hypot(x, z); if (d < 50 || d > 95 || !pl.cover || !pl.cover[4] || pl.cover[4] === k) return false; const L = pl.runners.filter(r => r.state !== 'out' && r.state !== 'scored' && !r.gone), R = L[0]; return L.length === 1 && (R.state === 'run' && !R.retreat ? R.target : R.base) >= (R.state === 'run' && !R.retreat ? 4 : 3); };
 function fielderDecide(pl, F) {
   if (doOrder(pl, F)) return; const me = myField(pl); if (me && pl.cmdHold) { F.decideAt = pl.t + 0.25; return; }
-  const best = me ? throwView(pl, true).best : throwPlans(pl, F)[0];
-  if (best && (me || best.v > 0.1)) {
+  const L = me ? null : throwPlans(pl, F), best = me ? throwView(pl, true).best : L[0] && L[0].v > 0.1 ? L[0] : lateOne(pl, F, L);
+  if (best) {
     if (best.self) { F.runTo = best.base; const q = BASES[best.base]; F.tx = q[0]; F.tz = q[1]; F.decideAt = 1e9; return; }
-    return throwTo(pl, F, best.base, best.ck);
+    if (best.base === 2 && turnWait(pl, F)) return; return throwTo(pl, F, best.base, best.ck);
   }
+  { const O = pl.outsMade, B = pl.runners.find(r => r.batter); if (!pl.nTry && O.length === 1 && O[0].how === 'force' && O[0].base === 2 && B && B.state !== 'out' && !OF.includes(F.key) && dist2(F.x, F.z, BASES[2][0], BASES[2][1]) < 4 && !pl.nRl) { pl.nTry = 1; basePopup(2, '来不及转传', '#e5e7eb'); } }
   // 抓不到人：外野把球传回内野，挡住跑者继续推进
   if (lastLeg(pl, F.x, F.z, F.key)) return throwTo(pl, F, 4, pl.cover[4]);
   if (Math.hypot(F.x, F.z) > 50) { const rk = (pl.relay && pl.fielders[pl.relay].role === 'relay') ? pl.relay : (pl.cover && pl.cover[2]); if (rk && rk !== F.key) { const C = pl.fielders[rk]; return throwTo(pl, F, 0, rk, [C.x, C.z]); } }
   F.decideAt = pl.t + 0.3;
+}
+const GLV = 1.02, glK = (d, g = GLV) => 1 - Math.min(g, d * 0.3) / Math.max(d, 0.1), toFirst = R => R.state === 'run' && R.target === 1 && (R.batter || R.mustReturn === 1);
+function gloveEnd(pl, F, b, tc) {
+  const R = pl.runners.find(toFirst), D = dist2(F.x, F.z, b.to[0], b.to[2]); if (!R || D < 4) return; const k = glK(D, b.T - bagT(R) < 0.4 ? GLV : 0.5);
+  b.end = [lerp(F.x, b.to[0], k), b.to[1], lerp(F.z, b.to[2], k)]; b.T = Math.max(b.T * k, Math.min(b.T, tc));
 }
 function throwTo(pl, F, base, ck, pt) {
   const b = pl.ball, C = pl.fielders[ck], q = pt || BASES[base];
   const d = dist2(F.x, F.z, q[0], q[1]), tc = dist2(C.x, C.z, q[0], q[1]) / C.spd + (C.v > 2 || dist2(C.x, C.z, q[0], q[1]) < 1.2 ? 0 : 0.13);
   const T = Math.max(0.18, throwTime(d, F.pl, base === 4), tc); b.pvL = base === 2 ? pvLate(pl, C, T) : 0;
   b.state = 'throw'; b.held = null; F.hasBall = false; F.pose = 'throw'; F.throwT = pl.t; F.role = 'idle'; F.decideAt = null;
-  b.from = [F.x, 1.6, F.z]; b.to = [q[0], 1.3, q[1]]; b.t0 = pl.t; b.T = T; b.recv = ck; b.base = base; b.by = F.key; { const a = P(F.x, 0, F.z), c = P(q[0], 0, q[1]); F.dir = a && c && c[0] < a[0] ? -1 : 1; } b.arc = OF.includes(F.key) ? clamp(1.05 * T * T, 0.2, 5) : Math.min(6, 0.3 + d * 0.035);
-  pl.nThrow = (pl.nThrow || 0) + 1; F.tagR = null; b.wild = null; b.mine = false; b.cut = b.cutMe = null; b.cutDone = false;
+  b.from = [F.x, 1.6, F.z]; b.to = [q[0], 1.3, q[1]]; b.end = null; b.t0 = pl.t; b.T = T; b.recv = ck; b.base = base; b.by = F.key; { const a = P(F.x, 0, F.z), c = P(q[0], 0, q[1]); F.dir = a && c && c[0] < a[0] ? -1 : 1; } b.arc = OF.includes(F.key) ? clamp(1.05 * T * T, 0.2, 5) : Math.min(6, 0.3 + d * 0.035);
+  pl.nThrow = (pl.nThrow || 0) + 1; if (base === 1 && pl.outsMade.length) pl.nRl = 1; F.tagR = null; b.wild = null; b.mine = false; b.cut = b.cutMe = null; b.cutDone = false;
   // 内野手第一下没传一垒，去抓前面的跑者；传一垒本来来得及的话，没抓到也不算打者的安打（9.05(b)(4)）
-  if (pl.nThrow === 1 && base > 1 && F.key === pl.firstFielder && !OF.includes(F.key) && !pl.loose && !pl.steal && !pl.flyOut && !pl.nMis && !pl.bob && pl.runners.some(r => !r.batter && r.state === 'run' && r.target === base)) { const B = pl.runners.find(r => r.batter); if (B && B.state === 'run' && B.target === 1 && throwTime(dist2(F.x, F.z, BASES[1][0], BASES[1][1]), F.pl) + 0.12 < tDist(B, (1 - B.p) * BASE_D)) pl.fc0 = base; }
+  if (pl.nThrow === 1 && base > 1 && F.key === pl.firstFielder && !OF.includes(F.key) && !pl.loose && !pl.steal && !pl.flyOut && !pl.nMis && !pl.bob && pl.runners.some(r => !r.batter && r.state === 'run' && r.target === base)) { const B = pl.runners.find(r => r.batter); if (B && B.state === 'run' && B.target === 1 && throwTime(dist2(F.x, F.z, BASES[1][0], BASES[1][1]), F.pl) + 0.12 < bagT(B)) pl.fc0 = base; }
   { const pw = wildP(F, d, F.qkd > 0); F.dv = false; if (F.qkd > 0) pl.nQk = (pl.nQk || 0) + 1; F.qkd = 0; pl.thS = null;
     if (base && Math.random() < pw) {
       const u = Math.random(); b.wild = u < 0.35 ? 'high' : u < 0.7 ? 'low' : 'wide';
       if (b.wild === 'high') b.to[1] = 2.9; else if (b.wild === 'low') { b.to[1] = 0.15; b.arc *= 0.5; } else { const k = (Math.random() < 0.5 ? -1 : 1) * rand(1.3, 2), l = d || 1; b.to[0] += (q[1] - F.z) / l * k; b.to[2] -= (q[0] - F.x) / l * k; }
     } }
-  b.off = 0; if (base && !b.wild && !pl.steal) { const l = d || 1, fo = pl.runners.some(r => r.state === 'run' && (r.forced && r.target === base || r.mustReturn === base)), hm = base === 4 && !fo && OF.includes(F.key), o = clamp(randn() * (0.12 + 0.0075 * d) * (hm ? HMT.sd : 1) * (1.3 - 0.55 * fskill(F.pl)), fo ? -0.4 : hm ? -2.4 : -1.35, fo ? 0.4 : hm ? 2.4 : 1.35); b.off = o; b.to[0] += (q[1] - F.z) / l * o; b.to[2] -= (q[0] - F.x) / l * o; b.T *= 1 + clamp(randn(), -2, 2) * (d > 45 ? 0.04 : 0.025); }
+  b.off = 0; if (base && !b.wild && !pl.steal) { const l = d || 1, fo = pl.runners.some(r => r.state === 'run' && (r.forced && r.target === base || r.mustReturn === base)), hm = base === 4 && !fo && OF.includes(F.key), o = clamp(randn() * (0.12 + 0.0075 * d) * (hm ? HMT.sd : 1) * (1.3 - 0.55 * fskill(F.pl)), fo ? -0.4 : hm ? -2.4 : -1.35, fo ? 0.4 : hm ? 2.4 : 1.35); b.off = o; b.to[0] += (q[1] - F.z) / l * o; b.to[2] -= (q[0] - F.x) / l * o; b.T *= 1 + clamp(randn(), -2, 2) * (d > 45 ? 0.04 : 0.025); if (base === 1) gloveEnd(pl, F, b, tc); }
   C.tx = q[0]; C.tz = q[1]; C.role = base ? 'cover' : 'relay'; C.base = base;
   SFX.throw();
   // 跑者看到传球方向：没被传的可以趁机推进，被传的来不及就退回
@@ -7880,7 +7918,7 @@ function updatePlay(dt) {
     }
   } else if (b.state === 'throw') {
     const s = clamp((pl.t - b.t0) / b.T, 0, 1);
-    b.x = lerp(b.from[0], b.to[0], s); b.z = lerp(b.from[2], b.to[2], s); b.y = b.cut ? cutY(b, s) : lerp(b.from[1], b.to[1], s) + 4 * b.arc * s * (1 - s); if (b.cut && !b.hopd && s > CUTH) { b.hopd = 1; dust(b.x, b.z, 5, 0.6, DIRT); }
+    const E = b.end || b.to; b.x = lerp(b.from[0], E[0], s); b.z = lerp(b.from[2], E[2], s); b.y = b.cut ? cutY(b, s) : lerp(b.from[1], E[1], s) + 4 * b.arc * s * (1 - s); if (b.cut && !b.hopd && s > CUTH) { b.hopd = 1; dust(b.x, b.z, 5, 0.6, DIRT); }
     { const C = pl.fielders[b.recv]; if (C && !C.hasBall && b.t0 + b.T - pl.t < 0.5) { C.tx = b.to[0]; C.tz = b.to[2]; } }
     // 截传：传本垒已经来不及，而有别的跑者在往前冲 → 中继手把球截下来改传
     if (b.cut && !b.cutDone && s >= CUTS) {
@@ -7894,7 +7932,7 @@ function updatePlay(dt) {
     if (b.state === 'throw' && s >= 1) {
       const C = pl.fielders[b.recv];
       // 传偏的球：低的可能被挖起来，高的可能跳起来接到，偏的要离开垒包去接
-      const TF = pl.fielders[b.by], sc = 1 - fskill(C.pl), RT = pl.runners.find(r => r.state === 'run' && r.target === b.base), inTime = !!RT && tDist(RT, (1 - RT.p) * BASE_D) > 0.05;
+      const TF = pl.fielders[b.by], sc = 1 - fskill(C.pl), RT = pl.runners.find(r => r.state === 'run' && r.target === b.base), inTime = !!RT && bagT(RT) > 0.05;
       let bad = b.wild, off = false, drop = false;
       if (bad === 'low' && Math.random() < 0.72 - 0.5 * sc) { bad = null; basePopup(b.base, '挖起来了！', '#bae6fd'); }
       else if (bad === 'high' && Math.random() < 0.25) { bad = null; off = true; basePopup(b.base, '跳起来才接到！', '#fde68a'); }
@@ -8117,6 +8155,7 @@ function endPlay(pl) {
   if (kind === 'hit' && pl.walkoff && walkOn() && pl.runs.length) hitBases = Math.min(hitBases, Math.max(1, 4 - pl.runs[pl.runs.length - 1].R.orig));
   if (pl.walkoff && walkOn()) { game.woTxt = pl.hr ? (pl.runs.length === 4 ? '再见满垒全垒打' : '再见全垒打') : kind === 'hit' ? '再见安打' : kind === 'sf' ? '再见高飞牺牲打' : kind === 'error' ? '再见失误' : '再见得分'; title = game.woTxt + '！'; col = '#facc15'; }
   if (pl.hr) title = '';
+  if (pl.lateE != null && pl.lateE < 0.5 && B.state !== 'out' && pl.outsMade.length < 2) { if (kind === 'fc' && pl.outsMade.length) sub.push(`一垒慢了 ${sec2(pl.lateE)}`); else if (kind === 'hit' && hitBases === 1 && !pl.bunt) sub.push(`脚先到 ${sec2(pl.lateE)}`); }
   if (outNote) sub.push(outNote);
   if (runs) sub.push(`+${runs} 分`);
   if (pl.rundown) sub.push('夹杀成功');
@@ -8136,7 +8175,7 @@ function endPlay(pl) {
   recordAtBat(pl); hnPlay(pl); if (playerBats() && (kind === 'hit' || kind === 'hr')) gainFocus(); if (game.spray) { const [x, z] = landOf(pl); game.spray.push({ t: offense(), x: +x.toFixed(1), z: +z.toFixed(1), k: kind === 'hr' || kind === 'hit' || kind === 'error' ? kind : 'out', n: pl.batter.name, ev: Math.round(MPH(pl.exitV)), d: FT(pl.hr ? hrDist(pl) : Math.hypot(x, z)) }); } plogSet(kind === 'hr' ? 'R' : kind === 'hit' ? 'H' : 'O');
   // 精彩片段：全垒打、双杀、飞扑接杀、三垒打以上、近距离判决
   const B2 = pl.runners.find(r => r.batter);
-  pl.hl = pl.hr ? '全垒打' : outs >= 2 ? (outs >= 3 ? '三杀' : '双杀') : pl.flyOut && pl.flyOut.dive ? '飞扑接杀' : hitBases >= 3 ? (hitBases === 4 ? '场内全垒打' : '三垒安打') : pl.close ? '近距离判决' : null;
+  pl.hl = pl.hr ? '全垒打' : outs >= 2 ? (outs >= 3 ? '三杀' : '双杀') : pl.flyOut && pl.flyOut.dive ? '飞扑接杀' : hitBases >= 3 ? (hitBases === 4 ? '场内全垒打' : '三垒安打') : pl.close && (pl.clM == null || Math.abs(pl.clM) < 0.15) ? '近距离判决' : null;
   pl.keyT = pl.hr ? pl.t : pl.close ? pl.closeT : pl.flyOut ? pl.catchT : pl.t;
   // Statcast：全垒打、长打、远距离或高难度接杀
   { const land = pl.hr ? hrDist(pl) : Math.hypot(...landOf(pl));
@@ -8959,7 +8998,7 @@ function drawScreenFx() {
     if (p.w) { const s = P(...p.w); if (!s) continue; p.x = clamp(s[0], 70, W - 70); p.y = clamp(s[1], tallUI() ? 226 : 90, H - (tallUI() ? 176 : H > 480 ? 130 : 90)); }
     const k = p.t / 1.1, fs = Math.round(17 * Math.max(0.8, p.size)); let y = p.y - k * 30; if (BNR && bannerTimer > 0 && !p.w && p.x > BNR.x0 - 60 && p.x < BNR.x1 + 60 && y + fs > BNR.y0 && y - fs < BNR.y1) { p.y = BNR.y1 + fs + 34; y = p.y - k * 30; } if (TP && y - fs < TP) y = TP + fs;
     ctx.globalAlpha = Math.min(1, (1 - k) * 2.2); ctx.font = `800 ${fs}px "PingFang SC","Hiragino Sans GB",sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    const w = ctx.measureText(p.text).width + fs * 1.3, h = fs * 1.75, hit = u => PB.find(o => Math.abs(o.x - p.x) < (o.w + w) / 2 + 2 && Math.abs(o.y - y + u) < (o.h + h) / 2 + 2), y0 = y;
+    const w = ctx.measureText(p.text).width + fs * 1.3, h = fs * 1.75; p.x = clamp(p.x, w / 2 + 8, W - w / 2 - 8); const hit = u => PB.find(o => Math.abs(o.x - p.x) < (o.w + w) / 2 + 2 && Math.abs(o.y - y + u) < (o.h + h) / 2 + 2), y0 = y;
     let up = 0, o, u1 = null; const bot = tallUI() && phase !== 'play' ? H - (playerBats() ? TCTV : 184) - fs : 1e5; for (const s of [1, -1]) { up = 0; for (let n = 0; n < 5 && (o = hit(up)); n++) up = y - o.y + s * ((o.h + h) / 2 + 3); if (y - up > (TP ? TP + fs - 2 : tallUI() ? 120 : 76) && y - up < bot) { u1 = null; break; } if (s < 0 && y - up >= bot) up = u1; u1 = up; } // 往上会撞到比分牌就往下让
     p.up = p.up == null || Math.abs(up - p.up) < 1 ? up : p.up + (up - p.up) * (1 - Math.exp(-(SIMT.rdt || 0.016) * 22)); y -= p.up; PB.push({ x: p.x, y: y0 - up, w, h, y0, dy: y, t: p.text });
     ctx.fillStyle = 'rgba(11,13,19,.82)'; rr(p.x - w / 2, y - h / 2, w, h, 6);
@@ -13797,8 +13836,9 @@ function pzTab(k) {
 $('pause').addEventListener('click', e => { const b = e.target.closest('[data-pz]'); if (b && game) { SFX.click(); pzUse = b.dataset.pz; pzTab(pzUse); } });
 // ================= 玩法说明 =================
 // ================= 新内容：每张卡片都能直接去试 =================
-const VERK = 'bb_ver', VERN = '29.1', newSeen = () => { try { return localStorage.getItem(VERK) === VERN; } catch (e) { return true; } };
+const VERK = 'bb_ver', VERN = '29.2', newSeen = () => { try { return localStorage.getItem(VERK) === VERN; } catch (e) { return true; } };
 const NEW24 = [
+  ['cat', '绫', '一垒差一点，看谁先到', '球进手套时，脚踩到垒包就是安全，同时到也算安全。差了多少秒会写出来。来不及的球，她们也会传过去试一下。', '去打一场', 'play'],
   ['bear', '凛子', '强打圈小，轻打圈大', '强力打中飞得更远，圈小三成，更容易挥空。轻打圈大将近三成，好碰到，但飞不远。', '去打击练习', 'bat'],
   ['bear', '遥', '失投率写在卡上', '心慌、手滑、累了，都会失投，心态越低失投越多。投手卡上一直写着百分之几，停上去看是哪一样拖累的。', '去打一场', 'play'],
   ['cat', '真白', '直球也有能力值', '一样快的球，有人投出来往上窜，有人投出来很平。名单、投手卡和换人页面都看得到。', '去看名单', 'abil'],
@@ -13808,7 +13848,6 @@ const NEW24 = [
   ['bear', '美羽', '飞扑特写', '选了扑，时间慢下来。绿圈合上那一刻点一下，就能摘到。接球越好，圈越宽。', '去打一场', 'play'],
   ['bear', '柚子', '击球小窗和 ×5', '打完一球，小窗告诉你早了还是晚了、偏了几厘米，打得准会亮起来。没你的事，点 ×5 快点看完。', '去打击练习', 'bat'],
   ['bear', '七海', '教练自己的故事', '十五年前，你在灯屿被一颗好球三振。当年的投手、裁判和队友都还在，等你回去把那个打席打完。', '去联赛', 'st'],
-  ['bear', '小夜', '能力分成四大类', '打击、投球、守备、身心。鼠标停在能力上，会写它管什么、放在她身上是多少。', '去看名单', 'abil'],
   ['bear', '若菜', '数字为什么变了', '能力旁边有小三角，就是现在和平时不一样。换位置、累了、心态变了，都会写出原来是多少。', '去打一场', 'play'],
   ['bear', '葵', '手机打击', '圈合上那一刻点球就挥，不用先拖框。电脑上也一样，对准来球点左键。', '去打击练习', 'bat']
 ];
@@ -13824,7 +13863,7 @@ const kb = s => s.split(' ').map(k => `<kbd>${k}</kbd>`).join('');
 const HPT = [['新内容', newHTML], ['鼠标', () => `<p class="hpl">整场比赛只用一只鼠标就能打完。</p><div class="hpg">${[['move', '瞄准', '移动鼠标。移到边界外圈会像橡皮筋一样跟着，不会丢。'], ['click', '挥棒', '圈对准来球点左键。圈在球下方打高飞，在球上方打滚地；早挥拉向左，晚挥推向右。'], ['click', '挥法', '点左下的「挥法」换。强力：圈小三成，打中飞得更远，也更容易挥空，适合力量高的人。轻打：圈大将近三成，不容易挥空，但飞不远，两好球时好用。圈画多大，就真的管多大。'], ['hold', '蓄力挥棒', '投手抬腿时按住左键，球到了松开。蓄得越满打得越远，圈也越小。'], ['hold', '投球', '瞄好后按住左键，圈合上那一刻松开。松早了球偏高，松晚了偏低。'], ['wheel', '换球种、猜球', '投球时滚轮换球种，打击时滚轮猜对方投什么。'], ['right', '轮盘、触击、停下', '投球时按住右键打开球种轮盘；打击时按住右键是触击，三垒有人时跑者会跟着起跑抢分；跑垒时右键是停下。'], ['click', '卡片', '球打出去以后，要拿主意的事会变成卡片，每张两三个选项。白色是她们自己打算做的，会跟着局面变；点了变金色，就照你的来。事情没结束，随时能改主意。'], ['click', '守备', '接球靠她们自己，差一点够不到时问你扑不扑。选了扑就是慢动作：绿圈合上那一刻点一下，早了晚了都会掉球，接球越好，圈越宽。没点就由她自己决定。传球也可以直接点垒包，右键是稳着来。'], ['both', '跑垒', '她们自己会跑，每个可冲可不冲的人各有一张卡片。冲出去了想回来，点另一个选项就行。也可以直接点垒包，让离得最近的人跑过去。右键是全都停下。'], ['click', '快进', '球打出去以后，右边的 ×5 点一下快进，再点一下恢复。有新的事要你定，会自动慢下来。'], ['mid', '专注', '按中键让这一球变慢，每场 3 格，安打或三振会恢复。']].map(([i, t, d]) => `<div>${i === 'mid' ? mIcon('mid') : mIcon(i)}<div><b>${t}</b><span>${d}</span></div></div>`).join('')}</div>`],
   ['键盘', () => `<div class="hpk two">${[['空格', '挥棒、投球，和鼠标左键一样，按住也能蓄力。球打出去以后是 ×5 快进，飞扑特写里是接球'], ['W A S D', '移动瞄准圈，方向键也可以'], ['1 2 3 4 5 6', '投球时选她的拿手球，7 打开更多球种；守备时 1 到 4 指定传哪个垒，5 是拿住不传'], ['Q A', '左边那张卡片，上面和下面的选项。有第三个时按 Z'], ['W S', '中间那张卡片，方向键上下也行。有第三个时按 X。没有卡片时，W 是全体多冲一个垒，S 是停'], ['E D', '右边那张卡片。有第三个时按 C'], ['Q', '投球前：盗垒'], ['B', '触击'], ['G', '猜球'], ['Z', '换挥棒方式'], ['F', '专注'], ['C', '换人'], ['K', '牵制'], ['V', '上丘安抚'], ['I', '故意四坏'], ['T', '让对方投手先等等，慢慢看数据'], ['N', '用速报跳过这个半局；速报里再按一次就接手'], ['X', '挑战好坏球'], ['Esc', '暂停，或关掉打开的页面'], ['Tab 回车', '在菜单里选按钮'], ['M', '静音']].map(([k, t]) => `<div><span>${kb(k)}</span><em>${t}</em></div>`).join('')}</div>`],
   ['手机', () => `<div class="hpk"><div><span>打击</span><em>圈合上那一刻点球。点得越准打得越实；点「挥棒」或点别处，就只看时机</em></div><div><span>蓄力</span><em>她抬腿时按住屏幕或「挥棒」，圈合上时松开，打得更远，圈也会变小</em></div><div><span>挥法</span><em>点「挥法」换。强力圈小，打中飞得远；轻打圈大，不容易挥空，但飞不远</em></div><div><span>投球</span><em>点哪里瞄哪里，按住「投球」，圈合上时松开</em></div><div><span>卡片</span><em>传哪里、冲不冲、扑不扑，都在下面的卡片里。白色是她们自己的打算，点了变金色，就照你的来，随时能改</em></div><div><span>飞扑</span><em>选了扑就是慢动作，绿圈合上那一刻点屏幕。接球越好，圈越宽</em></div><div><span>×5</span><em>球打出去以后，点一下快进，再点一下恢复</em></div><div><span>点垒包</span><em>不等她们问，也可以直接点：守备时传到那个垒，跑垒时让最近的跑者跑过去。小地图上的垒包也能点</em></div><div><span>球种按钮</span><em>在画面下方，点一下就换</em></div></div>`],
-  ['规则和模式', () => `<dl class="lgd2"><dt>共轨</dt><dd>两种球前半段走同一条路，快到本垒才分开，打者就分不清。先用直球把她引过来，再换指叉，瞄进标着「共轨」的菱形框，她会以为还是直球。画面上那条半透明的线就是上一球走过的路，变亮的那一段是她还分不清的地方，瞄准时显示的共轨百分数越高越难分。对方投手也会这样骗你。真骗到三振时，会把两球叠在一起慢放一遍，看得见是从哪里分开的。</dd><dt>打者也在猜</dt><dd>她会等某一种球或某一边。同一套顺序用多了会被记住，球种按钮下的橙条越长越危险。压在四个角的球永远比正中难打。</dd><dt>前面几球会留下影响</dt><dd>打者卡最下面一行会写她现在哪里更难打。刚看过高球，低球就难打；刚被内角逼过，外角就够不着；刚看过慢的，快的就显得更快。瞄准时，准星旁边会写这一球最可能的结果：容易挥空、打到多是滚地球，还是打到就很实。</dd><dt>投手的心态</dt><dd>心态一球一球在变。连续坏球、三坏零好、连续保送、挨打、丢掉领先，掉得快；满垒、面对打线头部、比分咬得紧，上来就有压力。好球和挥空涨一点，三振、双杀、解决得分圈的打者涨得多，连续三振再加。换局会缓一缓，最多缓到她平常的样子，抗压越高平常越稳；队友打回分数也会安心。越慌越容易失投，低于 70 连控球也开始变差。抗压高的人稳得住。这时点「上丘安抚」，捕手和内野手会围过来，心态回升一部分：抗压高的投手、会配球的捕手效果好，同一个投手第二次再去效果就小了。真崩了还是得换人。上丘按 MLB 的规则算：九局四次，短的比赛按比例减少；打到最后一局一次都不剩，会补一次；延长赛每局多一次。同一局第二次去看同一个投手，就必须把她换下。对手的投手慌了，就是你连着打的时候。</dd><dt>换投手</dt><dd>上场的投手至少要面对三名打者，或者投完这半局，才能换下，先发也一样。野手只能在延长赛、落后 8 分以上，或者最后一局领先 10 分以上时投球，想放开可以去设置里改。</dd><dt>投球计时</dt><dd>在设置里打开。垒上没人 15 秒，有人 18 秒，换打者 30 秒。到时间没投，直接多算一个坏球。</dd><dt>打法</dt><dd>每一球都打、只打关键时刻、只打击、只投球，四种随时能换：开赛前在排阵页选，比赛中按暂停改。不用你上场的部分变成速报，一条条报给你，点「接手」马上换回来。</dd><dt>挑战好坏球</dt><dd>主审偶尔会判错贴边的球。判完以后右下角会出现「挑战」，点它看电子回放，错了当场改判。一场两次，挑战对了不扣次数。每名主审都有自己的习惯，赛前会写出来。打者挥到一半，出没出棒由一垒审或三垒审来判。想要从不出错的裁判，设置里改成电子好球带。</dd><dt>指定打击</dt><dd>投手不进打线，由一名打者替她打。二刀流先发时自己投、自己打，退下投手丘还能留在打线里。让指定打击上场守备，这场就没有指定打击了。</dd><dt>热身</dt><dd>换人页里先叫牛棚的人热身，每投一球热一点，大约 12 球热好，等太久又会凉。进攻的时候也能叫人热身，还能先定好下一局换谁投。没热好就上场，前 8 球球速和控球都会差。</dd><dt>布阵</dt><dd>守备时在换人页选站位。双杀站位多抓双杀，也多漏安打；内野前进守得住三垒跑者，强一点的滚地球更容易穿过去；外野前进能把二垒跑者拦在三垒，头顶就空了。不选就由教练按打者和局面来排。</dd><dt>解说</dt><dd>在设置的「声音」里选用语音文件、本机语音，或者不出声，也可以调话多话少、关掉字幕。练习场里老秦会当你的教练。</dd><dt>荣誉室</dt><dd>只记你亲手打的正式比赛。自动进行、速报和练习里的不算。</dd><dt>近身球</dt><dd>贴着身体的球会让她躲开，下一球外角就更有用。真投中了要送上一垒，再来一次裁判会警告，第三次请你的投手离场。</dd><dt>主客场</dt><dd>主队后攻。最后半局反超，比赛当场结束，就是再见安打。</dd><dt>十二座球场</dt><dd>外野远近、墙高、草皮和风都不同，会真的影响打球。</dd><dt>打点和自责分</dt><dd>安打、牺牲打、内野出局、满垒的保送和触身，送回来的分都记打者的打点。暴投、捕逸、投手犯规、盗本垒、打成双杀时回来的分不算。暴投丢的分算投手的自责分，失误和捕逸造成的不算。文字直播里会写明哪一分不算打点，成绩表的表头上也有说明。</dd><dt>冲过垒包</dt><dd>跑到一垒可以直接冲过去，马上回来就没事。二垒、三垒不行：滑过头，或者脚离开垒包，会被触杀。</dd><dt>默契</dt><dd>投手和捕手、二垒手和游击手、三名外野手，一起先发得越多，默契越高：球投得更准，双杀转得更快，外野起步更早。阵容页的站位图下面能看到。</dd><dt>能力旁边的小三角</dt><dd>表示现在和平时不一样，绿的是变好，黄的是变差。鼠标停上去或者点一下，会写出原来是多少、被什么影响、影响了多少。没有三角，就是平时的样子。</dd><dt>真实规则</dt><dd>封杀、触杀、双杀、牺牲高飞、触垒起跑、失误、界外接杀、场地二垒打都按规则判定。</dd><dt>联赛</dt><dd>海线六队、山线六队，一季 22、44 或 66 场，最后争环岛杯。每队 26 人，投手 13 人，先发五人轮值，累了要歇。季后赛的延长赛，二垒不会自动有人。打完一个系列拿训练点，也会遇到要你拿主意的事。</dd><dt>二刀流</dt><dd>按 C 打开换人，投手也可以去守别的位置。真正投打都行的二刀流，全联盟只有三个人：七海、夜月、刹那。</dd><dt>全垒打大赛</dt><dd>八名强打者三轮淘汰，每轮限时，连续打出全垒打会加时间。</dd><dt>名场面</dt><dd>20 个从关键时刻开始的挑战，后 8 个是指名道姓的对决，每个 3 颗星，星星可以解锁球棒和球路颜色。</dd></dl>`]];
+  ['规则和模式', () => `<dl class="lgd2"><dt>共轨</dt><dd>两种球前半段走同一条路，快到本垒才分开，打者就分不清。先用直球把她引过来，再换指叉，瞄进标着「共轨」的菱形框，她会以为还是直球。画面上那条半透明的线就是上一球走过的路，变亮的那一段是她还分不清的地方，瞄准时显示的共轨百分数越高越难分。对方投手也会这样骗你。真骗到三振时，会把两球叠在一起慢放一遍，看得见是从哪里分开的。</dd><dt>打者也在猜</dt><dd>她会等某一种球或某一边。同一套顺序用多了会被记住，球种按钮下的橙条越长越危险。压在四个角的球永远比正中难打。</dd><dt>前面几球会留下影响</dt><dd>打者卡最下面一行会写她现在哪里更难打。刚看过高球，低球就难打；刚被内角逼过，外角就够不着；刚看过慢的，快的就显得更快。瞄准时，准星旁边会写这一球最可能的结果：容易挥空、打到多是滚地球，还是打到就很实。</dd><dt>投手的心态</dt><dd>心态一球一球在变。连续坏球、三坏零好、连续保送、挨打、丢掉领先，掉得快；满垒、面对打线头部、比分咬得紧，上来就有压力。好球和挥空涨一点，三振、双杀、解决得分圈的打者涨得多，连续三振再加。换局会缓一缓，最多缓到她平常的样子，抗压越高平常越稳；队友打回分数也会安心。越慌越容易失投，低于 70 连控球也开始变差。抗压高的人稳得住。这时点「上丘安抚」，捕手和内野手会围过来，心态回升一部分：抗压高的投手、会配球的捕手效果好，同一个投手第二次再去效果就小了。真崩了还是得换人。上丘按 MLB 的规则算：九局四次，短的比赛按比例减少；打到最后一局一次都不剩，会补一次；延长赛每局多一次。同一局第二次去看同一个投手，就必须把她换下。对手的投手慌了，就是你连着打的时候。</dd><dt>换投手</dt><dd>上场的投手至少要面对三名打者，或者投完这半局，才能换下，先发也一样。野手只能在延长赛、落后 8 分以上，或者最后一局领先 10 分以上时投球，想放开可以去设置里改。</dd><dt>投球计时</dt><dd>在设置里打开。垒上没人 15 秒，有人 18 秒，换打者 30 秒。到时间没投，直接多算一个坏球。</dd><dt>打法</dt><dd>每一球都打、只打关键时刻、只打击、只投球，四种随时能换：开赛前在排阵页选，比赛中按暂停改。不用你上场的部分变成速报，一条条报给你，点「接手」马上换回来。</dd><dt>挑战好坏球</dt><dd>主审偶尔会判错贴边的球。判完以后右下角会出现「挑战」，点它看电子回放，错了当场改判。一场两次，挑战对了不扣次数。每名主审都有自己的习惯，赛前会写出来。打者挥到一半，出没出棒由一垒审或三垒审来判。想要从不出错的裁判，设置里改成电子好球带。</dd><dt>指定打击</dt><dd>投手不进打线，由一名打者替她打。二刀流先发时自己投、自己打，退下投手丘还能留在打线里。让指定打击上场守备，这场就没有指定打击了。</dd><dt>热身</dt><dd>换人页里先叫牛棚的人热身，每投一球热一点，大约 12 球热好，等太久又会凉。进攻的时候也能叫人热身，还能先定好下一局换谁投。没热好就上场，前 8 球球速和控球都会差。</dd><dt>布阵</dt><dd>守备时在换人页选站位。双杀站位多抓双杀，也多漏安打；内野前进守得住三垒跑者，强一点的滚地球更容易穿过去；外野前进能把二垒跑者拦在三垒，头顶就空了。不选就由教练按打者和局面来排。</dd><dt>解说</dt><dd>在设置的「声音」里选用语音文件、本机语音，或者不出声，也可以调话多话少、关掉字幕。练习场里老秦会当你的教练。</dd><dt>荣誉室</dt><dd>只记你亲手打的正式比赛。自动进行、速报和练习里的不算。</dd><dt>近身球</dt><dd>贴着身体的球会让她躲开，下一球外角就更有用。真投中了要送上一垒，再来一次裁判会警告，第三次请你的投手离场。</dd><dt>主客场</dt><dd>主队后攻。最后半局反超，比赛当场结束，就是再见安打。</dd><dt>十二座球场</dt><dd>外野远近、墙高、草皮和风都不同，会真的影响打球。</dd><dt>打点和自责分</dt><dd>安打、牺牲打、内野出局、满垒的保送和触身，送回来的分都记打者的打点。暴投、捕逸、投手犯规、盗本垒、打成双杀时回来的分不算。暴投丢的分算投手的自责分，失误和捕逸造成的不算。文字直播里会写明哪一分不算打点，成绩表的表头上也有说明。</dd><dt>冲过垒包</dt><dd>跑到一垒可以直接冲过去，马上回来就没事。二垒、三垒不行：滑过头，或者脚离开垒包，会被触杀。</dd><dt>默契</dt><dd>投手和捕手、二垒手和游击手、三名外野手，一起先发得越多，默契越高：球投得更准，双杀转得更快，外野起步更早。阵容页的站位图下面能看到。</dd><dt>能力旁边的小三角</dt><dd>表示现在和平时不一样，绿的是变好，黄的是变差。鼠标停上去或者点一下，会写出原来是多少、被什么影响、影响了多少。没有三角，就是平时的样子。</dd><dt>真实规则</dt><dd>封杀、触杀、双杀、牺牲高飞、触垒起跑、失误、界外接杀、场地二垒打都按规则判定。一垒看谁先到：球进手套的时候，脚已经踩到垒包就是安全，同时到也算安全。差得很少时，会写出差了多少秒。</dd><dt>联赛</dt><dd>海线六队、山线六队，一季 22、44 或 66 场，最后争环岛杯。每队 26 人，投手 13 人，先发五人轮值，累了要歇。季后赛的延长赛，二垒不会自动有人。打完一个系列拿训练点，也会遇到要你拿主意的事。</dd><dt>二刀流</dt><dd>按 C 打开换人，投手也可以去守别的位置。真正投打都行的二刀流，全联盟只有三个人：七海、夜月、刹那。</dd><dt>全垒打大赛</dt><dd>八名强打者三轮淘汰，每轮限时，连续打出全垒打会加时间。</dd><dt>名场面</dt><dd>20 个从关键时刻开始的挑战，后 8 个是指名道姓的对决，每个 3 颗星，星星可以解锁球棒和球路颜色。</dd></dl>`]];
 function renderHelp() { $('hpT').innerHTML = HPT.map(([n], i) => `<button data-hp="${i}" class="${i === hpK ? 'on' : ''}">${n}</button>`).join(''); $('hpB').innerHTML = HPT[hpK][1](); }
 $('help').addEventListener('click', e => { const nw = e.target.closest('[data-new]'); if (nw) { SFX.click(); return goNew(nw.dataset.new); } const b = e.target.closest('[data-hp]'); if (b) { SFX.click(); hpK = +b.dataset.hp; renderHelp(); } });
 renderHelp(); newMark();
@@ -17224,7 +17263,7 @@ const thKey = pl => (pl.nThrow || 0) + '.' + pl.outsMade.length, noThr = v => { 
 // 选项的编号：1~4 传哪个垒；加 10 是快传，加 20 是稳传；0 是不传
 const thB = x => x % 10, cheng = w => ['半成', '一成', '一成半', '两成', '两成半', '三成', '三成半', '四成'][clamp(Math.round(w * 20), 1, 8) - 1];
 function tOpts(pl, v, L) {
-  const ls = v.at && v.at.air ? v.list.filter(q => q.tag) : v.list, two = game.outs >= 2; if (v.at && v.at.air && !ls.length) return null; const D = v.def > 0 ? v.list.find(q => q.base === v.def) || { base: v.def, p: 0.8 } : null, sty = q => q && !q.self && q.can && L.sty && Math.max(q.ps, q.pq) >= L.sty[0] && q.ps <= L.sty[1]; if (two && D && D.p > 0.9 && !(sty(D))) return null;
+  const ls = v.at && v.at.air ? v.list.filter(q => q.tag) : v.list, two = game.outs >= 2; if (v.at && v.at.air && !ls.length) return null; const D = v.def > 0 ? v.list.find(q => q.base === v.def) || { base: v.def, p: 0.8 } : null; if (D && D.late && Math.max(D.p, D.pq || 0) < 0.08 && !ls.some(q => q !== D && q.p >= L.alt)) return null; const sty = q => q && !q.self && q.can && L.sty && Math.max(q.ps, q.pq) >= L.sty[0] && q.ps <= L.sty[1]; if (two && D && D.p > 0.9 && !(sty(D))) return null;
   const c = ls.filter(q => (!D || q.base !== D.base) && q.p >= (D ? two ? Math.max(L.alt, D.p - L.two) : L.alt : L.alt + 0.08)).slice(0, 2), one = D && !c.length ? D : !D && c.length === 1 ? c[0] : null; if (one && sty(one)) return !D || !two && one.p < (one.base === 1 ? L.hold - 0.28 : L.hold) ? [10 + one.base, 20 + one.base, 0] : [10 + one.base, 20 + one.base];
   const o = c.map(q => q.base); o.push(D ? D.base : 0); if (D && !two && o.length < 3 && D.p < (D.base === 1 ? L.hold - 0.28 : L.hold)) o.push(0); return o.length > 1 ? o.sort((a, b) => b - a) : null;   // 上面是离本垒近的垒，最下面是不传
 }
@@ -17418,7 +17457,7 @@ function throwView(pl, force) {
   else if (b.state === 'loose') { F = pl.fielders[pl.chaser]; if (!F || !F.ic) return v; at = { x: F.ic.x, z: F.ic.z, dt: F.ic.t - pl.t + transferT(F.pl) + gatherT(F, F.ic), g: qkGain(pl, F, transferT(F.pl) + gatherT(F, F.ic)), air: F.ic.air && !b.touched }; }
   if (!F) return v; v.F = F; v.at = at; v.list = at.air ? pl.outs0 === 2 ? [] : airPlans(pl, F, at) : throwPlans(pl, F, at);
   if (F.hasBall && (F.runTo != null || F.tagR)) { v.def = F.runTo ?? F.tagB; v.self = true; v.wait = F.runTo == null; v.best = v.list.find(q => q.base === v.def) || null; pl.dflt = { k: F.key, b: v.def }; return v; }
-  let best = v.list.filter(q => q.p >= (at.air ? 0.12 : 0.22) && q.v > 0.1)[0] || null; const pr = pl.dflt && pl.dflt.k === F.key && pl.dflt.b > 0 ? v.list.find(q => q.base === pl.dflt.b) : null; if (pr && pr.p >= 0.2 && pr.v > 0.05 && (!best || best.v < pr.v + 0.07)) best = pr;
+  let best = v.list.filter(q => q.p >= (at.air ? 0.12 : 0.22) && q.v > 0.1)[0] || null; const pr = pl.dflt && pl.dflt.k === F.key && pl.dflt.b > 0 ? v.list.find(q => q.base === pl.dflt.b) : null; if (pr && pr.p >= 0.2 && pr.v > 0.05 && (!best || best.v < pr.v + 0.07)) best = pr; if (!best && !at.air) best = lateOne(pl, F, v.list);
   v.best = best; v.self = !!(best && best.self); v.def = best ? best.base : lastLeg(pl, at.x, at.z, F.key) ? 4 : Math.hypot(at.x, at.z) > 50 && !(at.air && pl.outs0 === 2) ? 0 : -1; pl.dflt = { k: F.key, b: v.def }; return v;
 }
 const throwCmd = pl => pl.cmdHold ? -1 : pl.cmdBase || null;
@@ -17434,13 +17473,13 @@ function doOrder(pl, F) {
   if (b === 9) { const C = relayOf(pl, F); if (!C) { pl.cmdHold = true; F.decideAt = pl.t + 0.25; return true; } throwTo(pl, F, 0, C.key, [C.x, C.z]); pl.ball.mine = true; return true; }
   const q = BASES[b], ck = pl.cover && pl.cover[b];
   if (dist2(F.x, F.z, q[0], q[1]) < 4 || !ck || ck === F.key) { F.runTo = b; F.tx = q[0]; F.tz = q[1]; F.decideAt = 1e9; return true; }
-  throwTo(pl, F, b, ck); pl.ball.mine = true; return true;
+  if (b === 2 && turnWait(pl, F)) { pl.cmdBase = b; return true; } throwTo(pl, F, b, ck); pl.ball.mine = true; return true;
 }
 // 真要传球的时候才抬手：返回她瞄的那个点，没人可抓就返回空（稳稳拿住，不做假动作）
 function windQ(pl, F) {
   if (F.wK === F.decideAt) return F.wQ; F.wK = F.decideAt; F.wQ = null; let b = 0, r = null; const near = k => { const q = BASES[k], ck = pl.cover && pl.cover[k]; return dist2(F.x, F.z, q[0], q[1]) < 4 || !ck || ck === F.key; };
   if (myField(pl)) { const c = throwCmd(pl), v = throwView(pl, true); if (c === 9) r = relayOf(pl, F); else if (c > 0) b = near(c) ? 0 : c; else if (c == null) { if (v.best) b = v.best.self ? 0 : v.best.base; else if (v.def === 4) b = 4; else if (v.def === 0) r = relayOf(pl, F); } }
-  else { const p = throwPlans(pl, F)[0]; if (p && p.v > 0.1) b = p.self ? 0 : p.base; else if (lastLeg(pl, F.x, F.z, F.key)) b = 4; else if (Math.hypot(F.x, F.z) > 50) r = relayOf(pl, F); }
+  else { const L = throwPlans(pl, F), p = L[0] && L[0].v > 0.1 ? L[0] : lateOne(pl, F, L); if (p) b = p.self ? 0 : p.base; else if (lastLeg(pl, F.x, F.z, F.key)) b = 4; else if (Math.hypot(F.x, F.z) > 50) r = relayOf(pl, F); }
   return F.wQ = b ? BASES[b] : r ? [r.x, r.z] : null;
 }
 // ---------- 三个固定的位置：白色 = 不点就这么做，金色 = 你选的。只改变了的地方才重写 ----------
