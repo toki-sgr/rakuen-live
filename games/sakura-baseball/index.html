@@ -2154,7 +2154,7 @@ const _pan = (p, to) => { if (!AC.createStereoPanner) return to; const n = AC.cr
 function buildBus() {
   const comp = AC.createDynamicsCompressor(); comp.threshold.value = -16; comp.knee.value = 14; comp.ratio.value = 3.5; comp.attack.value = 0.004; comp.release.value = 0.2; const lim = AC.createDynamicsCompressor(); lim.threshold.value = -3; lim.knee.value = 0; lim.ratio.value = 20; lim.attack.value = 0.001; lim.release.value = 0.08; comp.connect(lim); lim.connect(AC.destination);
   const master = _g(0.9, comp), wet = _g(0.5, master), rev = AC.createConvolver(); rev.normalize = true; rev.connect(wet);
-  const dkM = _g(1, master), dkC = _g(1, master); BUS = { master, wet, rev, dkM, dkC, sfx: _g(1, master), crowd: _g(1, dkC), music: _g(1, dkM) }; BUS.sfx.connect(_g(0.26, rev)); dkC.connect(_g(0.34, rev)); dkM.connect(_g(0.2, rev));
+  const dkM = _g(1, master), dkC = _g(1, master), dkS = _g(1, master), an = AC.createAnalyser(); an.fftSize = 1024; BUS = { master, wet, rev, dkM, dkC, dkS, an, sfx: _g(1, dkS), crowd: _g(1, dkC), music: _g(1, dkM) }; dkS.connect(_g(0.26, rev)); dkC.connect(_g(0.34, rev)); dkM.connect(_g(0.2, rev)); for (const x of [BUS.sfx, BUS.crowd, BUS.music]) x.connect(an);
   // 解说：切掉低频嗡声，压一压音量起伏，直接进最后一级
   const vc = AC.createDynamicsCompressor(), voxPk = _bq('peaking', 3200, 0.8, vc); voxPk.gain.value = 2.5; vc.threshold.value = -20; vc.knee.value = 10; vc.ratio.value = 2.5; vc.attack.value = 0.004; vc.release.value = 0.16; vc.connect(_g(1.25, lim)); BUS.voice = _g(1, _bq('highpass', 85, 0.6, voxPk)); BUS.voice.gain.value = 1;
   const len = AC.sampleRate * 2; NOISE = AC.createBuffer(1, len, AC.sampleRate); const d = NOISE.getChannelData(0); for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1; setHall();
@@ -6513,15 +6513,25 @@ function runnerStart(pl, R) {
   runnerDecide(pl, R);
 }
 // 跑者到垒或站在垒上时：冲 / 绕垒观察 / 停
+// 前面离得最近、还在场上的跑者；她守着哪个垒（站着、正退回去、或在垒间等着看球）；现在跑到哪儿了
+const frontOf = (pl, R) => { let q = null; for (const o of pl.runners) if (o !== R && o.orig > R.orig && o.state !== 'out' && o.state !== 'scored' && !o.gone && (!q || o.orig < q.orig)) q = o; return q; };
+const holdsAt = L => L.state === 'stay' || L.state === 'round' ? L.base : L.state === 'half' ? L.from : L.retreat || L.mustReturn != null ? L.target : 0;
+const posR = R => R.state === 'stay' ? R.base : R.from + (R.target - R.from) * (R.p || 0);
+const heldUp = (pl, R, at) => { if (pl.hr || pl.dead || pl.pickle || at < 1) return false; const L = frontOf(pl, R), h = L ? holdsAt(L) : 0; return h > 0 && h <= at; };
+// 前面的人到了 nx 垒以后还会不会接着往前：不会的话，后面的人就别冲这个垒
+const goesOn = (pl, L, nx) => { if (nx >= 4) return true; if (myRun(pl)) return L.want != null ? L.want > nx : L.plan ? L.plan.to > nx : true; const a = occupied(pl, nx + 1, L); if (a && a.state !== 'run') return false; return perceived(pl, L, nx + 1) - tDist(L, (L.target === nx ? (1 - L.p) * BASE_D : 0) + BASE_D) > needOf(L, nx + 1) - 0.1; };
+// 两个人跑在同一段路上：后面的人保持几步距离（跑一垒、被迫进垒的时候照样全速）
+const follow = (pl, R) => { if (pl.hr || pl.dead || pl.pickle || R.retreat || R.mustReturn != null || R.batter && R.target === 1 || R.forced && R.base < R.orig + 1) return 99; const L = frontOf(pl, R); if (!L || L.state !== 'run' || L.retreat) return 99; const g = (posR(L) - posR(R)) * BASE_D; return g > 7 ? 99 : Math.max(0, (L.v || 0) + (g - 3.6) * 1.6); };
 function runnerDecide(pl, R) {
   if (R.state === 'out' || R.state === 'scored' || R.state === 'run' || R.mustReturn != null || pl.dead || pl.done || R.pickle) return;
+  if (heldUp(pl, R, R.base)) { R.blk = 1; if (R.state === 'stay') stopOn(R); else backTo(pl, R); return; }
   if (R.tagGo && pl.t < R.tagGo) return;
   if (R.want != null && myRun(pl)) return obey(pl, R);
   if (R.base >= 4 || (R.freezeT && pl.t < R.freezeT)) return;
   const b = pl.ball;
   if (b.state === 'loose' && !b.touched && pl.outs0 < 2 && !R.batter) { if (R.state !== 'half' && R.state !== 'run') stopOn(R); return; }
   const next = R.base + 1, ahead = occupied(pl, next, R);
-  if (ahead && (ahead.state === 'stay' || ahead.state === 'round' || ahead.state === 'half')) { if (R.state !== 'run' || R.target !== next) { R.state === 'round' || R.state === 'half' ? backTo(pl, R) : stopOn(R); } return; }
+  if (ahead && (ahead.state === 'stay' || ahead.state === 'round' || ahead.state === 'half' || ahead.state === 'run' && !(R.forced && R.base < R.orig + 1) && !goesOn(pl, ahead, next))) { if (R.state !== 'run' || R.target !== next) { R.state === 'round' || R.state === 'half' ? backTo(pl, R) : stopOn(R); } return; }
   if (R.forced && R.base < R.orig + 1) return goNext(pl, R);
   const moving = (R.state === 'run' && pl.t - (R.arriveT ?? -9) < 0.05) || pl.t < 0.35 || R.tagged && R.v > 1.5, lead = pl.t < 0.35 && R.base === R.orig && !R.batter ? LEAD2[R.base] : 0;
   const tRun = ((1 - (R.state === 'round' || R.state === 'half' ? R.p : 0)) * BASE_D - lead) / 1; const tNeed = tDist(lead ? { spd: R.spd, v: Math.max(R.v || 0, 2.4) } : R, tRun) + (moving ? 0.05 : 0.2);
@@ -6529,7 +6539,7 @@ function runnerDecide(pl, R) {
   if (R.plan && myRun(pl) && R.plan.k !== 'watch' ? R.plan.to >= next : m > need) return goNext(pl, R);
   // 差一点：绕过垒包几步观察，等防守失误或传错垒再冲（这时可能被回传触杀）
   if (m > need - 0.6 && R.state !== 'half' && !(R.batter && R.base === 1 && m < need - 0.35)) {
-    if (R.state !== 'round') { R.state = 'round'; R.from = R.base; R.target = next; R.p = lead / BASE_D; R.rGoal = Math.max(R.p, clamp((2.4 + Math.max(0, aggrOf(R)) * 6 + rand(0, 1.6)) / BASE_D, 0.06, 0.24)); R.roundT = pl.t; }
+    if (R.state !== 'round') { const sg = [R.base, pl.nThrow || 0, pl.errLog.length, b.state === 'loose' ? 1 : 0].join('/'); if (R.rdS === sg) return stopOn(R); R.rdS = sg; R.state = 'round'; R.from = R.base; R.target = next; R.p = lead / BASE_D; R.rGoal = Math.max(R.p, clamp((2.4 + Math.max(0, aggrOf(R)) * 6 + rand(0, 1.6)) / BASE_D, 0.06, 0.24)); R.roundT = pl.t; }
     return;
   }
   if (R.state === 'round' || R.state === 'half') return backTo(pl, R);
@@ -7011,6 +7021,9 @@ function updatePlay(dt) {
     if (R.state === 'scored') { if (pl.t - R.scoreT > 1.8) R.gone = true; continue; }
     if (R.pickle || pl.done) continue;
     if (R.tagGo && pl.t >= R.tagGo) { R.tagGo = 0; if (R.state === 'stay') { R.v = 1.9; runnerDecide(pl, R); if (R.state === 'stay') R.v = 0; } }   // 踩着垒包侧身预备，蹬出去的第一步比原地起跑快
+    if (R.blk && !heldUp(pl, R, R.base)) { R.blk = 0; if (R.state === 'stay') runnerDecide(pl, R); }
+    if (R.state === 'stay' && R.rdS && pl.t >= (R.reT || 0) && !(pl.ball.held && !OF.includes(pl.ball.held))) { R.reT = pl.t + 0.25; runnerDecide(pl, R); }   // 退回垒上以后继续盯着球：外野手还没把球传回来，机会来了照样冲
+    if ((R.state === 'round' || R.state === 'run' && !R.retreat && R.mustReturn == null && R.from > 0) && heldUp(pl, R, R.from)) { R.blk = 1; R.base = R.from; backTo(pl, R); }
     if (R.freezeT && pl.t >= R.freezeT) { R.freezeT = 0; if (R.state === 'stay' && pl.ball.touched) runnerDecide(pl, R); }
     if (R.state === 'half' && !pl.ball.touched && pl.ball.state === 'loose' && pl.t >= (R.hfT || 0) && pl.la >= 18) {   // 球快落下来了：看样子会被接到，先回垒踩好
       R.hfT = pl.t + 0.15; const F = pl.fielders[pl.chaser], left = F && F.ic && F.ic.air ? F.ic.t - pl.t : 9; R.halfGoal = Math.min(R.halfGoal, Math.max(R.p, offMax(pl, R) / BASE_D));
@@ -7024,7 +7037,7 @@ function updatePlay(dt) {
     if (pl.t < R.t0) continue;
     runnerRecheck(pl, R);
     const sp = R.spd * (pl.hr ? (pl.hrSkip || game.auto ? 9 : R.batter && pl.hrShow ? (pl.trot ? G3.ok ? 0.8 : 1.5 : 2.6) : 1.9) : 1) * (R.mustReturn != null ? 0.95 : 1);
-    acc(sp); R.p = Math.max(0, R.p + R.v * dt / BASE_D);
+    acc(Math.min(sp, follow(pl, R))); R.p = Math.max(0, R.p + R.v * dt / BASE_D);
     if (R.p >= 1) {
       { const A = BASES[R.from], B = BASES[R.target]; R.va = R.slide || R.retreat ? 0 : Math.max(0, R.v || 0); R.vd = [(B[0] - A[0]) / BASE_D, (B[1] - A[1]) / BASE_D]; }
       R.p = 0; R.base = R.target; R.from = R.target; R.arriveT = pl.t; R.retreat = false; R.noise = null; tire(R.pl, 0.02);
@@ -11357,7 +11370,7 @@ $('pause').addEventListener('click', e => { const b = e.target.closest('[data-pz
 // ================= 新内容：每张卡片都能直接去试 =================
 const VERK = 'bb_ver', VERN = '28', newSeen = () => { try { return localStorage.getItem(VERK) === VERN; } catch (e) { return true; } };
 const NEW24 = [
-  ['cat', '真白', '双人解说', '主播小满报比赛，老教练秦指导点评，一共一千五百多句。球落在哪、垒上有谁、她今天打得怎么样，都会说。', '去打一场', 'play'],
+  ['cat', '真白', '双人解说', '主播小满报比赛，老教练秦指导点评，一共一千六百句。球落在哪、垒上有谁、她今天打得怎么样，都会说。', '去打一场', 'play'],
   ['bear', '葵', '解说声音三选一', '语音文件、本机语音，或者不出声。没有语音文件时，自动用这台设备自己的声音念。', '去设置', 'snd'],
   ['cat', '绫', '全垒打飞进看台', '球越过围墙以后不再消失，带着尾巴一路落进座位，附近的球迷会伸手去抢。', '去打一场', 'play'],
   ['bear', '晴美', '联赛一场都不漏', '最后一个出局以后马上退出，甚至直接关掉页面，这一场也会记进战绩。', '去联赛', 'lg'],
@@ -12595,6 +12608,9 @@ const CASTLIB = `
 球打在地上，两个人一起下去，投手赚到了。
 教科书一样的双杀，可以拿去给孩子们看。
 一颗低球，换两个出局，太划算了。
+@dp.f.a A
+双杀，投手最好的朋友。
+跑垒最重要的不是快，是知道什么时候该停。
 @dp.a.jam B
 这个双杀，把一整局的麻烦都解决了。
 @tp.a B
@@ -13845,19 +13861,34 @@ function castCut(st, text, v) {
 const ckey = s => { let h = 2166136261; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); h ^= h >>> 13; } return (h >>> 0).toString(36); };
 const isQin = s => s < 'a';
 // ---------- 录音包：一个 voice/*.js 装一批；用到时才解码，用过的留在内存里一小会儿 ----------
+// 语音包里只存 Opus 数据（每 0.02 秒一小块）；播放前拼成浏览器认得的文件
+const CRCT = (() => { const T = new Uint32Array(256); for (let i = 0; i < 256; i++) { let r = i << 24; for (let j = 0; j < 8; j++) r = r & 0x80000000 ? r << 1 ^ 0x04c11db7 : r << 1; T[i] = r >>> 0; } return T; })();
+function opusOgg(Z, D) {
+  const out = [], u8 = s => [...s].map(c => c.charCodeAt(0)); let seq = 0, at = 0, n = 0;
+  const page = (type, gr, lace, body) => { const h = new Uint8Array(27 + lace.length + body.length), v = new DataView(h.buffer); h.set(u8('OggS')); h[5] = type; v.setUint32(6, gr, true); v.setUint32(14, 1, true); v.setUint32(18, seq++, true); h[26] = lace.length; h.set(lace, 27); h.set(body, 27 + lace.length); let c = 0; for (const x of h) c = (c << 8 ^ CRCT[(c >>> 24 ^ x) & 255]) >>> 0; v.setUint32(22, c, true); out.push(h); };
+  page(2, 0, [19], [...u8('OpusHead'), 1, 1, 56, 1, 192, 93, 0, 0, 0, 0, 0]); page(0, 0, [20], [...u8('OpusTags'), 4, 0, 0, 0, ...u8('vox '), 0, 0, 0, 0]);
+  while (at < Z.length) { const z = Z.subarray(at, at + 50); let L = 0; for (const x of z) L += x; at += z.length; page(at >= Z.length ? 4 : 0, at * 960, z, D.subarray(n, n + L)); n += L; }
+  const r = new Uint8Array(out.reduce((s, p) => s + p.length, 0)); let o = 0; for (const p of out) { r.set(p, o); o += p.length; } return r.buffer;
+}
+function opusCaf(Z, D) {
+  const ps = []; for (const x of Z) x < 128 ? ps.push(x) : ps.push(128 | x >> 7, x & 127); const P = 24 + ps.length, r = new Uint8Array(8 + 12 + 32 + 12 + P + 12 + 4 + D.length), v = new DataView(r.buffer); let o = 0;
+  const s = q => { for (const c of q) r[o++] = c.charCodeAt(0); }, u4 = x => { v.setUint32(o, x); o += 4; }, i8 = x => { v.setUint32(o, 0); v.setUint32(o + 4, x); o += 8; };
+  s('caff'); v.setUint16(o, 1); o += 4; s('desc'); i8(32); v.setFloat64(o, 24000); o += 8; s('opus'); u4(0); u4(0); u4(480); u4(1); u4(0); s('pakt'); i8(P); i8(Z.length); i8(Z.length * 480 - 156); u4(156); u4(0); r.set(ps, o); o += ps.length; s('data'); i8(4 + D.length); u4(0); r.set(D, o); return r.buffer;
+}
 const VOX = {
-  ix: new Map(), data: {}, st: {}, mem: new Map(), sec: 0, o0: null, bad: false,
+  ix: new Map(), data: {}, st: {}, mem: new Map(), sec: 0, o0: null, fmt: '', bad: false,
   need(n) { if (this.st[n] || typeof document === 'undefined' || !document.head || !document.head.appendChild) return; this.st[n] = 1; const s = document.createElement('script'); s.src = `voice/${n}.js`; s.async = true; s.onerror = () => { this.st[n] = -1; this.told(n); }; document.head.appendChild(s); },
   told(n) { if (n !== 'core') return; if (!$('settings').classList.contains('hide')) renderSettings(); if (Cast.want) castTest(); },
   add(n, meta, data) { let o = 0; for (const m of meta.split(' ')) { const [k, b, d] = m.split('.'), L = Math.ceil(parseInt(b, 36) / 3) * 4; this.ix.set(k, [n, o, L, parseInt(d, 36) / 100]); o += L; } this.data[n] = data; this.st[n] = 2; this.told(n); },
   ready() { return this.st.core === 2 && !this.bad; }, gone() { return this.st.core === -1 || this.bad; },
   has(k) { return this.ix.has(k); }, len(k) { const q = this.ix.get(k); return q ? q[3] : -1; },
-  raw(k) { const [n, o, L] = this.ix.get(k), s = atob(this.data[n].substr(o, L)), a = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) a[i] = s.charCodeAt(i); return a.buffer; },
-  dec(k) { return new Promise((ok, no) => { try { const p = AC.decodeAudioData(this.raw(k), ok, no); if (p && p.catch) p.catch(no); } catch (e) { no(e); } }); },
-  // 每种浏览器解码后，声音开头多出来的空白不一样长：先解一段「咔」声量出来，之后每段都从那里开始放
+  raw(k, f) { const [n, o, L] = this.ix.get(k), s = atob(this.data[n].substr(o, L)), a = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) a[i] = s.charCodeAt(i); const N = a[0] | a[1] << 8; return (f === 'caf' ? opusCaf : opusOgg)(a.subarray(2, 2 + N), a.subarray(2 + N)); },
+  dec(k, f = this.fmt || 'ogg') { return new Promise((ok, no) => { try { const p = AC.decodeAudioData(this.raw(k, f), ok, no); if (p && p.catch) p.catch(no); } catch (e) { no(e); } }); },
+  // 新浏览器用 Ogg，旧的 Safari 用 CAF；声音开头多出来的空白各家不一样长：先解一段 0.05 秒处有「咔」声的，量出来，之后每段都从那里开始放
   cal() {
     if (this.o0 != null) return Promise.resolve(this.o0);
-    return this.calP || (this.calP = this.dec(ckey('cal')).then(b => { const d = b.getChannelData(0); let pk = 0, i = 0; for (const x of d) pk = Math.max(pk, Math.abs(x)); while (i < d.length && Math.abs(d[i]) < pk * 0.4) i++; return this.o0 = pk > 0.05 ? i / b.sampleRate : 0; }).catch(() => { this.bad = true; this.told('core'); return 0; }));
+    const go = f => this.dec(ckey('cal'), f).then(b => { const d = b.getChannelData(0); let pk = 0, i = 0; for (const x of d) pk = Math.max(pk, Math.abs(x)); if (pk < 0.05) throw new Error('空的'); while (Math.abs(d[i]) < pk * 0.4) i++; this.fmt = f; return this.o0 = Math.max(0, i / b.sampleRate - 0.05); });
+    return this.calP || (this.calP = go('ogg').catch(() => go('caf')).catch(() => { this.bad = true; this.told('core'); return 0; }));
   },
   get(k) {
     let c = this.mem.get(k); if (c) { this.mem.delete(k); this.mem.set(k, c); return c; } c = this.cal().then(() => this.dec(k)); this.mem.set(k, c); this.sec += this.len(k);
@@ -13888,6 +13919,7 @@ const SYS = {
   stop() { const S = this.syn(); if (S) try { S.cancel(); } catch (e) { } }
 };
 // ---------- 说话的顺序：越要紧的越先说，过时的就不说了 ----------
+let DKR = 0.08;   // 背景声到这个响度以上，说话时就要多让
 const Cast = {
   T: 0, q: [], cur: null, free: 0, used: {}, n: 0, dk: 0, log: null, lastSp: 'm', qT: -99,
   // 不出声也不要字幕，就等于关掉解说
@@ -13903,7 +13935,7 @@ const Cast = {
     const R = [], T = l.t.split('＞');
     for (let i = 0; i < T.length; i++) {
       const st = i ? isQin(G.s) ? 'n' : 'A' : G.s, a = castCut(st, T[i], v); if (!a) return null; let d = 0; const seg = [];
-      for (let j = 0; j < a.S.length; j++) { const [s, w] = a.S[j], x = w + (tk && !i ? '#' + (tk + 1) : ''), n = this.dur(s, x); if (n < 0) return null; const g = j < a.S.length - 1 ? this.gap(s, w) : 0; d += n + g; seg.push({ k: ckey(s + x), d: n, g }); }
+      for (let j = 0; j < a.S.length; j++) { const [s, w] = a.S[j], x = w + (tk && !i ? '#' + (tk + 1) : ''), n = this.dur(s, x); if (n < 0) return null; const g = j < a.S.length - 1 ? this.gap(s, w) - (this.src0 === 'file' ? 0.045 : 0) : 0; d += n + g; seg.push({ k: ckey(s + x), d: n, g }); }
       R.push({ k: G.k, st, sp: isQin(st) ? 'q' : 'm', seg, cap: a.cap, dur: d });
     }
     return R;
@@ -13935,7 +13967,7 @@ const Cast = {
   hold(u) { return !u.ans && u.p <= 2.6 && (phase === 'pitch' || phase === 'windup' && phaseT > (playerBats() || game.auto ? windT() : WT_ME) - 0.55); },
   pump() {
     const t = this.T; this.q = this.q.filter(u => t - u.at < u.ttl); let b = null; for (const u of this.q) if (t >= u.at && !this.hold(u) && (!b || u.p > b.p || u.p === b.p && u.seq < b.seq)) b = u; if (!b) return; const c = this.cur;
-    if (c) { const rem = c.t1 - t; if (b.p <= c.p || rem <= b.wait) return; this.cut(b.sp !== c.sp ? 0.14 : 0.05); }
+    if (c) { const rem = c.t1 - t; if (b.p <= c.p || rem <= Math.max(b.wait, 0.3)) return; this.cut(b.sp !== c.sp ? 0.14 : 0.05); }
     else if (t < this.free + (b.p >= 3 ? 0.03 : b.sp !== this.lastSp ? 0.2 : 0.28)) return;
     this.q.splice(this.q.indexOf(b), 1); if (b.sig && b.sig !== cSig(b.k)) return; this.play(b);   // 等的这一会儿里局面变了，就不说了
   },
@@ -13960,8 +13992,13 @@ const Cast = {
     if (this.g !== game) { this.g = game; if (game) voxLoad(); }
     if (c && c.test || this.q.some(u => u.test)) this.pump(); else if (!SIMF && game && phase !== 'title') { this.pump(); if (this.live()) castWatch(); } this.duck();
   },
-  // 有人说话时，音乐和观众让一让
-  duck() { if (!AC || !BUS || !BUS.dkM) return; const v = !paused && this.cur && this.cur.sp !== 'x' && this.src() ? this.cur.p >= 4 ? 2 : 1 : 0; if (v === this.dk) return; this.dk = v; const t = AC.currentTime, s = v ? 0.05 : 0.28; BUS.dkM.gain.setTargetAtTime([1, 0.42, 0.4][v], t, s); BUS.dkC.gain.setTargetAtTime([1, 0.66, 0.74][v], t, s); }
+  // 有人说话时，音乐和观众让一让；现场越吵让得越多，再大的欢呼里也听得清在说什么
+  ms: 0, dkT: 0,
+  duck() {
+    if (!AC || !BUS || !BUS.dkM) return; const A = BUS.an, b = BUS.lv || (BUS.lv = new Float32Array(1024)); if (A.getFloatTimeDomainData) { A.getFloatTimeDomainData(b); let s = 0; for (let i = 0; i < 1024; i += 2) s += b[i] * b[i]; this.ms += (s / 512 - this.ms) * 0.08; }
+    const v = !paused && this.cur && this.cur.sp !== 'x' && this.src() ? this.cur.p >= 4 ? 2 : 1 : 0, t = AC.currentTime; if (v === this.dk && (!v || t - this.dkT < 0.12)) return; this.dk = v; this.dkT = t;
+    const x = v ? clamp(DKR / Math.sqrt(this.ms + 1e-9), 0.3, 1) : 1, s = v ? 0.07 : 0.28; BUS.dkM.gain.setTargetAtTime(v ? 0.42 * x : 1, t, s); BUS.dkC.gain.setTargetAtTime(v ? (v > 1 ? 0.74 : 0.66) * x : 1, t, s); BUS.dkS.gain.setTargetAtTime(v ? lerp(1, x, v > 1 ? 0.85 : 0.7) : 1, t, s);
+  }
 };
 // 设置里换了声音或者音量，马上说一句听听：小满先说，老秦接一句。录音还没读进来就等它一下
 function castTest() {
@@ -13969,7 +14006,7 @@ function castTest() {
   const a = Cast.mk('me', {}, 99), b = Cast.mk('me.a', {}, 99); if (!a) return; a.next = b; a.test = 1; a.p = 9; Cast.play(a);
 }
 // 设置页里说清楚：现在真正在用的是哪一种
-const voiceNote = () => { const v = SETTINGS.voice ?? 'file', s = SYS.pick(); return v === 'off' ? SETTINGS.sub === false ? '解说已经关掉' : '不出声，只看字幕' : s && SYS.bad > 1 && (v === 'sys' || VOX.gone()) ? '这台设备的语音现在没有反应，先只显示字幕' : v === 'sys' ? s ? '用这台设备自带的中文语音念' : '这台设备没有中文语音，只显示字幕' : VOX.ready() ? '主播小满和老教练老秦的录音' : VOX.gone() ? s ? '没找到语音文件（voice 文件夹），先用本机语音代替' : '没找到语音文件，这台设备也没有中文语音，只显示字幕' : '正在读取语音文件'; };
+const voiceNote = () => { const v = SETTINGS.voice ?? 'file', s = SYS.pick(); return v === 'off' ? SETTINGS.sub === false ? '解说已经关掉' : '不出声，只看字幕' : s && SYS.bad > 1 && (v === 'sys' || VOX.gone()) ? '这台设备的语音现在没有反应，先只显示字幕' : v === 'sys' ? s ? '用这台设备自带的中文语音念' : '这台设备没有中文语音，只显示字幕' : VOX.ready() ? '主播小满和老教练老秦的录音' : VOX.gone() ? (VOX.bad ? '这个浏览器放不了语音文件，' : '没找到语音文件（voice 文件夹），') + (s ? '先用本机语音代替' : '这台设备也没有中文语音，只显示字幕') : '正在读取语音文件'; };
 // ================= v28 · 导播：什么局面说什么，谁先说，什么时候闭嘴 =================
 // 只看比赛，不改比赛。所有判断都读场上真实的状态
 const tnm = t => TEAMS[t].name, cHome = () => HM() ? 'cat' : 'bear', cRoll = p => Math.random() < p, cSlow = () => SETTINGS.pace !== 'fast', cOK = () => Cast.live() && !feedOn() && !(game.practice && !game.derby);
@@ -14069,7 +14106,7 @@ function castPitch(p, strike) {
   else if (p.swung) L.push([!iz && zoneGap(q) > 0.07 ? 'W.chase' : '', 2.6], [late ? 'W.late' : '', 3], [early ? 'W.early' : '', 3], [ay > 0.75 ? 'W.hi' : '', 2], [ay < -0.7 && BREAKING.includes(T) ? 'W.lo' : '', 2], [T + '.W', 2.4], [big ? 'mph.W' : '', 3, mv], ['W', 2.4]);
   else if (strike) L.push([sp === 'corner' || sp === 'edge' ? 'C.cor' : '', 3.2], [ax > 0.4 ? 'C.in' : ax < -0.4 ? 'C.out' : '', 1.4], [ay < -0.45 ? 'C.lo' : ay > 0.45 ? 'C.hi' : '', 1.4], [sp === 'heart' ? 'C.mid' : '', 1.6], [n === 1 ? 'C.first' : '', 1.8], [T + '.C', 2], [big ? 'mph.C' : '', 2.2, mv], ['C', 2.4]);
   else L.push([sp === 'near' ? 'B.near' : '', 3], [q.y < 0.26 ? 'B.dirt' : ay < -1 ? 'B.lo' : ay > 1 ? 'B.hi' : '', 1.8], [ax > 1 ? 'B.in' : ax < -1 ? 'B.out' : '', 1.8], [n === 1 ? 'B.first' : '', 1.4], [T + '.B', 1.2], ['B', 2.2]);
-  const say = lv > 2 || full || p.halfNo || cRoll(p.swung ? 1 : strike ? 0.88 : 0.66), busy = Cast.busyQ(), why = castWhy(p, strike, late, early); if (full || !busy) {
+  const say = lv > 2 || full || p.halfNo || Cast.idle(3.2) || cRoll(p.swung ? 1 : strike ? 0.88 : 0.66), busy = Cast.busyQ(), why = castWhy(p, strike, late, early); if (full || !busy) {
     const x = say && cPick(L); if (x) Cast.say(x[0], x[2], { p: 3, dl: 0.26, ttl: 0.9, ch: 'pit', fit: slow ? 2.3 : 1.7 }); if (why && !full) return;
     if (full) Cast.say('full', null, { p: 2.8, dl: 0.5, ttl: 2.6 }); else if (g.balls === 3 && !g.strikes) Cast.say('c30', null, { p: 2.8, dl: 0.5, ttl: 2.2 }); else if (g.strikes === 2 && !g.balls && cRoll(0.6)) Cast.say('c02', null, { p: 2.8, dl: 0.5, ttl: 2.2 }); else if (cRoll(lv > 2 ? 0.45 : 0.24)) Cast.say('cnt', { cnt: CV.cnt(g.strikes, g.balls) }, { p: 2.8, dl: 0.5, ttl: 1.8 });
   }
@@ -14093,7 +14130,7 @@ function castWhy(p, strike, late, early) {
 }
 function castFoul(pl, w) {
   const g = game, n = (g.abp || []).length, two = w.k2; w.fl = 1; cst().fN = 0; if (pl.buntK) return Cast.say('bunt.k', null, { p: 4.2, ttl: 1.6 }); if (pl.bunt) return Cast.say('bunt.f', null, { p: 3, ttl: 1 });
-  if (!w.fc && !Cast.busyQ() && (Cast.lv() > 2 || cRoll(0.8))) { const x = cPick([['F', 2.4], [w.sp < 0 ? 'F.l' : 'F.r', Math.abs(w.sp) < 100 ? 0.8 : 0], [w.sp * w.side < 0 ? 'F.o' : 'F.p', Math.abs(w.sp) < 100 ? 1.2 : 0], [two && n >= 4 ? 'F2' : '', 3], [pl.wallAt && pl.landP ? Math.abs(Math.atan2(pl.wallAt[0], pl.wallAt[1])) > 1.9 ? 'F.net' : 'F.st' : '', 3]]); if (x) Cast.say(x[0], null, { p: 3, dl: 0.1, ttl: 1, ch: 'pit' }); }
+  if (!w.fc && !Cast.busyQ() && (Cast.lv() > 2 || Cast.idle(2.6) || cRoll(0.8))) { const x = cPick([['F', 2.4], [w.sp < 0 ? 'F.l' : 'F.r', Math.abs(w.sp) < 100 ? 0.8 : 0], [w.sp * w.side < 0 ? 'F.o' : 'F.p', Math.abs(w.sp) < 100 ? 1.2 : 0], [two && n >= 4 ? 'F2' : '', 3], [pl.wallAt && pl.landP ? Math.abs(Math.atan2(pl.wallAt[0], pl.wallAt[1])) > 1.9 ? 'F.net' : 'F.st' : '', 3]]); if (x) Cast.say(x[0], null, { p: 3, dl: 0.1, ttl: 1, ch: 'pit' }); }
   if (n >= 7 && n <= 16) Cast.say('F.n', { npa: CV.npa(n) }, { p: 2.8, dl: 0.4, ttl: 2.4 }); const f = g.abp ? g.abp.filter(x => x.res === 'F').length : 0; if (two && (f >= 3 || n >= 7)) qin([['fa.long', 1]], 0.5, { dl: 0.4, ttl: 3 });
   else if (g.strikes === 2 && !g.balls && !two) qin([['pre.02', 1]], 0.2, { dl: 0.4, ttl: 2.4 });
 }
@@ -14116,7 +14153,7 @@ function castContact(h, bat, pl) {
   if (!cOK() || game.derby || game.practice) return; const g = game, w = pl.cw = castCW(pl), PH0 = pl.path || [], q = PH0.find(x => !x.air), end = PH0[PH0.length - 1] || { x: 0, z: 30, t: 1 }, L0 = q || end, ang = Math.atan2(L0.x, L0.z), far = Math.hypot(L0.x, L0.z), F = pl.fielders[pl.chaser], ic = F && F.ic, S = SETTINGS.speed || 1, ev = MPH(h.v), dir = dirName(h.sp, h.la), fit = clamp((ic ? ic.t : L0.t) / S - 0.1, 0.7, 2.2), p0 = pitch.target, L = [];
   const gz = h.la < 10 ? PH0.find(x => Math.hypot(x.x, x.z) > 27) || end : L0, fair = Math.abs(Math.atan2(gz.x, gz.z)) <= Math.PI / 4 + 0.008; Object.assign(w, { sp: h.sp, side: batSide(bat), far, ang, ev, spot: spotOf(p0), out: p0.x / 0.295 * batSide(bat) < -0.3, fast: pitchCat(pitch.type) === 'fastball' }); cst().fN = 0; Cast.drop(u => u.p < 3.3);
   let p = 3.3; if (h.bunt) { w.k = 'bunt'; L.push([pl.sqzP ? 'sqz' : 'bunt', 1]); p = 3.7; } else if (h.brk) { w.k = 'gb'; L.push(['brk', 1]); p = 3.7; }
-  else if (!fair) { w.k = 'foul'; if (h.la < 10) return; if (ic && ic.air && ic.slack > -0.1) L.push(['foul.fly', 1]); else { w.fc = 1; L.push([w.k2 && w.n >= 5 ? 'F2' : '', 2.4], ['F', 1.6], [Math.abs(h.sp) > 100 ? '' : h.sp < 0 ? 'F.l' : 'F.r', 1.2], [Math.abs(h.sp) > 100 ? '' : h.sp * w.side < 0 ? 'F.o' : 'F.p', 1.8]); if (Cast.busyQ()) return; } }
+  else if (!fair) { w.k = 'foul'; if (h.la < 10) return; if (ic && ic.air && ic.slack > -0.1) L.push(['foul.fly', 1]); else { if (Cast.busyQ()) return; w.fc = 1; L.push([w.k2 && w.n >= 5 ? 'F2' : '', 2.4], ['F', 1.6], [Math.abs(h.sp) > 100 ? '' : h.sp < 0 ? 'F.l' : 'F.r', 1.2], [Math.abs(h.sp) > 100 ? '' : h.sp * w.side < 0 ? 'F.o' : 'F.p', 1.8]); } }
   else if (h.la < 10) { w.k = 'gb'; L.push(['gb.' + dir, 3], [ev >= 97 ? 'gb.hard' : ev < 72 ? 'gb.soft' : '', 2.6]); }
   else if (!q || h.la >= 18 && far > wallR(ang) - 8) { w.k = 'deep'; L.push(['dp.' + dir, 3], ['dp.any', 2]); p = 4; }
   else if (h.la < 25) { w.k = 'ld'; L.push(ic && ic.air && Math.hypot(ic.x, ic.z) < 45 ? ['ld.in', 3] : ['ld.' + dir, 3], [ev >= 101 ? 'ld.hard' : '', 2.4]); }
@@ -14184,9 +14221,9 @@ function castOut(pl, w, o) {
 }
 function castCatch(pl, w) {
   const f = pl.flyOut, F = pl.fielders[f.key], v = { f: F.pl.name }, of = OF.includes(f.key), run = (pl.catchRun || 0) > 20; let k, p = 3.85, Q = [], q = 0.35, wow = 0;
-  if (pl.robbed) { k = 'ct.rob'; p = 4.7; Q = [['ct.a.rob', 1]]; q = 0.9; wow = 0.6; } else if (f.leap) { k = 'ct.leap'; p = 4.4; Q = [['ct.a.dive', 1]]; q = 0; wow = 0.6; } else if (pl.leap === f.key) { k = 'ct.wall'; p = 4.4; Q = [['ct.a.deep', 1]]; q = 0.6; wow = 0.5; } else if (f.dive) { k = cRoll(0.5) ? 'ct.dive.f' : 'ct.dive'; p = 4.4; Q = [['ct.a.dive', 1]]; q = 0.7; wow = 0.6; }
+  if (pl.robbed) { k = 'ct.rob'; p = 4.7; Q = [['ct.a.rob', 1]]; q = 0.9; wow = 0.6; } else if (f.leap) { k = 'ct.leap'; p = 4.4; if (w.ev >= 88) Q = [['ct.a.ld', 1]]; q = 0.8; wow = 0.6; } else if (pl.leap === f.key) { k = 'ct.wall'; p = 4.4; Q = [['ct.a.deep', 1]]; q = 0.6; wow = 0.5; } else if (f.dive) { k = cRoll(0.5) ? 'ct.dive.f' : 'ct.dive'; p = 4.4; Q = [['ct.a.dive', 1]]; q = 1; wow = 0.6; }
   else if (run && of) { k = 'ct.run'; p = 4.1; Q = [['ct.a.run', 1]]; q = 0.55; wow = 0.35; } else if (f.foul) k = 'ct.foul'; else if (pl.la < 18) { k = 'ct.ld'; if (w.ev >= 94) { Q = [['ct.a.ld', 1]]; q = 0.6; } } else if (!of) k = 'ct.if'; else { k = cRoll(0.5) ? 'ct.f' : 'ct'; if (w.k === 'deep') { Q = [['ct.a.deep', 1]]; q = 0.6; } }
-  const busy = pl.runners.some(R => R.orig === 3 && R.state !== 'out') && game.outs < 3; Cast.say(k, v, { p, ttl: 1.2, fit: busy ? 0.95 : 99 }); if (!Q.length && w.ev >= 98 && f.foul == null && cRoll(0.35)) Cast.say('q.ah', null, { p: 1.5, dl: 0.4, ttl: 2 }); if (wow && cRoll(wow)) Cast.say('q.wow', null, { p: 1.6, dl: 0.3, ttl: 2 }); w.qd = Q.length && !busy ? qin(Q, q, { dl: 0.6, ttl: 4 }) : 0;
+  const busy = pl.runners.some(R => R.orig === 3 && R.state !== 'out') && game.outs < 3; if (!Cast.say(k, v, { p, ttl: 1.2, fit: busy ? 0.95 : 99 })) Cast.say('ct', v, { p, ttl: 1.2, fit: 0.95 }); w.cq = busy && Q.length ? [Q, q] : null; if (!Q.length && w.ev >= 98 && f.foul == null && cRoll(0.35)) Cast.say('q.ah', null, { p: 1.5, dl: 0.4, ttl: 2 }); const ww = wow && cRoll(wow); if (ww) Cast.say('q.wow', null, { p: 1.6, dl: 0.3, ttl: 2 }); w.qd = Q.length && !busy ? qin(Q, q, { dl: 0.6, ttl: 5, must: ww ? 1 : 0 }) : 0;
 }
 // ---------- 全垒打 ----------
 function castHR(pl, w) {
@@ -14220,10 +14257,11 @@ function castResult(pl, w) {
   else if (r.kind === 'sac') { L.push([pl.sqzP && r.runs ? 'sqz.ok' : 'sac']); Q.push([pl.sqzP && r.runs ? 'sqz.a' : 'sac.a', 1]); q = 0.6; } else if (pl.bunt && !pl.flyOut && n2 < 2) { L.push(['bunt.no']); Q.push(['bunt.no.a', 1]); q = 0.4; }
   if (r.kind === 'hit' && r.runs && r.runs <= 3 && !pl.steal && cRoll(0.45)) L.push(['rbi.' + r.runs]); else if (r.kind === 'hit' && !r.runs && !Bo && pl.runners.some(R => !R.batter && R.state === 'stay' && R.base === 3 && R.orig && R.orig < 3) && cRoll(0.4)) L.push(['hold']);
   if (x._cy && cOnce('cyc' + b.name)) { L.push(['cyc']); Q.length = 0; Q.push(['cyc.a', 1]); q = 1; } if (pl.nullRuns) L.push(['null']);
-  if (n2 >= 3) { Q.length = 0; Q.push(['tp.a', 1]); q = 1; } else if (n2 === 2 && !pl.flyOut) { Q.length = 0; Q.push(['dp.a', 2], [g.outs >= 3 && w.b0[1] | w.b0[2] ? 'dp.a.jam' : '', 3]); q = 0.65; }
+  if (n2 >= 3) { Q.length = 0; Q.push(['tp.a', 1]); q = 1; Cast.drop(u => u.grp === 'q'); w.qd = 0; } else if (n2 === 2) { Q.length = 0; Q.push([pl.flyOut ? 'dp.f.a' : 'dp.a', 2], [g.outs >= 3 && w.b0[1] | w.b0[2] ? 'dp.a.jam' : '', 3]); q = 1; if (pl.flyOut) { Cast.drop(u => u.grp === 'q'); w.qd = 0; } }
   if (w.o4) { Q.push([w.o4 === 'a' ? 'o4.a' : 'o4.b', 5]); q = 0.75; } else if (pl.close && !Bo) { Q.push(['close.a', 4]); q = Math.max(q, 0.5); } if (w.pk && pl.rundown) { Q.push(['pk.a', 5]); q = 0.6; }
+  if (pl.flyOut && n2 === 1 && w.cq && !w.qd && !Q.length) { Q.push(...w.cq[0]); q = w.cq[1]; }
   Cast.run(L, { p: 3.6, dl: 0.1, ttl: 2.6, wait: 0.5 }); if (r.runs && r.kind !== 'hr') castLead(was, now); else if (r.runs) { const s = cScore(); Cast.say(s[0], s[1], { p: 2.6, dl: 0.2, ttl: 9 }); if (g.score[h] - castHf().r >= 4 && !castHf().big) { castHf().big = 1; Cast.say('big', { big: CV.big(Math.min(15, g.score[h] - castHf().r)) }, { p: 2.7, dl: 0.2, ttl: 8 }); } }
-  if (Q.length && !w.qd) qin(Q, q, { dl: 0.6, ttl: r.runs ? 7 : 4.4, ask: g.outs >= 3, ok: g.outs >= 3 });
+  if (Q.length && !w.qd) { if (n2 >= 2) Q.push(['q.wow', 0.4]); qin(Q, q, { dl: 0.6, ttl: r.runs ? 7 : 4.4, ask: g.outs >= 3, ok: g.outs >= 3, must: n2 >= 2 ? 1 : 0 }); }
 }
 // 这支安打是不是打破了对方五局以上的无安打
 const castHits0 = (t, h) => { const g = game, i = t === 'bear' ? 0 : 1; return h === 1 && g.hits[i] === 1 && g.inning >= 5 && cOnce('nh' + t); };
@@ -14689,7 +14727,7 @@ function safeP(pl, R, to, nz = 0) {
 }
 const SAFE = { 2: [0, 0.11], 3: [-0.02, 0.1], 4: [-0.02, 0.1], t: [-0.05, 0.08] };   // [五成把握时的时间差, 斜率]：用三千多次随机跑垒校准过；t = 球正在空中传
 // 前面的跑者打算停在 nx，后面的人就过不去
-const blockedAt = (pl, nx, R) => nx < 4 && pl.runners.some(o => o !== R && o.orig > R.orig && o.state !== 'out' && o.state !== 'scored' && !o.gone && goalOf(pl, o) === nx);
+const blockedAt = (pl, nx, R) => nx < 4 && pl.runners.some(o => o !== R && o.orig > R.orig && o.state !== 'out' && o.state !== 'scored' && !o.gone && goalOf(pl, o) <= nx);
 // 默认打算。不会自己来回变：局面差得足够多才改主意
 const BEP = { 2: [0.72, 0.74, 0.69], 3: [0.93, 0.91, 0.9], 4: [0.8, 0.65, 0.52] };   // 默认偏稳，和大联盟的跑垒比例对得上；要不要搏一下，留给你按
 function worthGo(pl, R, nx, on) {
