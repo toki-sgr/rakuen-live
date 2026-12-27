@@ -2455,33 +2455,38 @@ const BGT = {
 const BGX = 0.014, BGA = 5, bgVis = id => !$(id).classList.contains('hide');   // 接缝交叉多久；提前排好几秒
 const bgB64 = s => { if (Uint8Array.fromBase64) return Uint8Array.fromBase64(s); const z = atob(s), n = z.length, u = new Uint8Array(n); for (let i = 0; i < n; i++) u[i] = z.charCodeAt(i); return u; };
 const BGM = {
-  P: {}, st: {}, rn: {}, rt: {}, D: null, out: [], pos: {}, R: {}, S: null, sig: '', syn: false, synAt: 0, pv: '', party: false, wg: null, told: {}, nx: null, np: 0,
+  P: {}, st: {}, rn: {}, rt: {}, D: null, out: [], pos: {}, R: {}, S: null, sig: '', syn: false, synAt: 0, pv: '', party: false, wg: null, told: {}, nx: null, np: 0, vx: false, rx: 0,
   // ---------- 读文件 ----------
   // st：1 正在读，2 可以放了（可能后面还在下载），-1 读不到。P[k]：o 每帧从哪儿开始，n 共几帧，have 已经有几帧，数据在 d（整段文字）或 u（边下边解）里
   load(k) {
-    if (!BGT[k] || this.st[k] > 0 || typeof document === 'undefined' || !document.head || !document.head.appendChild) return; if (this.st[k] < 0 && (this.rn[k] > 2 || performance.now() < this.rt[k])) return;
-    this.st[k] = 1; if (/^http/.test(location.protocol) && [typeof fetch, typeof AbortController, typeof TextDecoder].every(x => x === 'function')) this.pull(k); else this.tag(k);
+    if (!BGT[k] || this.st[k] > 0 || typeof document === 'undefined' || !document.head || !document.head.appendChild) return; const net = /^http/.test(location.protocol); if (this.st[k] < 0 && (this.rn[k] > (net ? 50 : 2) || performance.now() < this.rt[k])) return;
+    this.st[k] = 1; if (net && [typeof fetch, typeof AbortController, typeof TextDecoder].every(x => x === 'function')) this.pull(k); else this.tag(k);
   },
   // 整个读进来：直接双击打开的页面只能这样；网站上边下边放不成的时候也走这条
   tag(k) { const s = document.createElement('script'), end = () => { if (s.remove) s.remove(); const q = this.P[k]; if (!q || q.have < q.n) this.fail(k); this.tick(); }; s.src = `bgm/${k}.js`; s.async = true; s.onload = s.onerror = end; document.head.appendChild(s); },
-  fail(k) { this.st[k] = -1; this.rn[k] = (this.rn[k] || 0) + 1; this.rt[k] = performance.now() + 12000; if (this.D && this.D.k === k) this.fade(this.D, 0.8); delete this.P[k]; },
+  fail(k) { this.st[k] = -1; this.rn[k] = (this.rn[k] || 0) + 1; this.rt[k] = performance.now() + (this.rn[k] > 2 ? 60000 : 12000); if (this.D && this.D.k === k) this.fade(this.D, 0.8); delete this.P[k]; },
   siz(s) { const z = bgB64(s), n = z.length / 2, o = new Uint32Array(n + 1); for (let i = 0; i < n; i++) o[i + 1] = o[i] + z[i * 2] + z[i * 2 + 1] * 256; return { o, n, have: 0 }; },
   // 每个文件自己调用：每帧多长、全部数据
   add(k, s, d) { const q = this.siz(s); q.d = d; q.have = q.n; this.P[k] = q; this.st[k] = 2; },
-  // 网站上边下边放：先到几秒就先响，不等整首。网速比播放还慢时，多攒一些再开始，免得中途断掉
+  // 网站上边下边放：先到几秒就先响，不等整首。网速比播放还慢时，多攒一些再开始，免得中途断掉。断线了就从断的地方接着下，最多试四次
   async pull(k) {
-    const C = new AbortController(), T = new TextDecoder('latin1'); let s = '', q = null, t0 = 0, tm = 0; const wait = ms => { clearTimeout(tm); tm = setTimeout(() => C.abort(), ms); };
-    try {
-      wait(12000); const r = await fetch(`bgm/${k}.js`, { signal: C.signal, priority: 'high' }); if (!r.ok || !r.body) throw 0; const R = r.body.getReader();
-      for (;;) {
-        const { done, value } = await R.read(); if (done) break; wait(20000); s += T.decode(value);
-        if (!q) { const m = /BGM\.add\("\w+","([\w+/=]+)","/.exec(s); if (!m) { if (s.length > 2e5) throw 0; continue; } s = s.slice(m.index + m[0].length); q = this.P[k] = this.siz(m[1]); q.u = new Uint8Array(q.o[q.n]); q.w = 0; t0 = performance.now(); }
-        const e = s.indexOf('"'), n = (e < 0 ? s.length : e) & ~3; if (n) { const x = bgB64(s.slice(0, n)); q.u.set(x, q.w); q.w += x.length; s = s.slice(n); while (q.have < q.n && q.o[q.have + 1] <= q.w) q.have++; }
-        const all = q.n * 1024 / 48000; q.v = q.w / q.u.length * all / Math.max(0.3, (performance.now() - t0) / 1000);   // 下载比播放快几倍
-        if (this.st[k] === 1 && q.have * 1024 / 48000 > Math.max(6, all * (1 - q.v) + 4)) { this.st[k] = 2; setTimeout(() => this.tick()); }
-      }
-      if (!q || q.have < q.n) throw 0; this.st[k] = 2; setTimeout(() => this.tick());
-    } catch (x) { C.abort(); this.tag(k); } finally { clearTimeout(tm); }
+    const T = new TextDecoder('latin1'), url = `bgm/${k}.js`; let s = '', at = 0, q = null, t0 = 0, got = false;   // s 是收到了还没解的字，at 是它从文件的第几个字节开始
+    for (let i = 0; i < 4; i++) {
+      const C = new AbortController(), t1 = performance.now(), p = at + s.length, tm = setInterval(() => { if (performance.now() - Math.max(this.rx, t1) > 9000) C.abort(); }, 1000);   // 九秒什么都没收到（别的歌也没有）：当作断线
+      try {
+        const o = { signal: C.signal, priority: 'high' }; if (p && i & 1) o.headers = { Range: `bytes=${p}-` }; const r = await fetch(url, o); if (!r.ok || !r.body) break; got = true; const R = r.body.getReader(); let skip = r.status === 206 ? 0 : p;
+        for (;;) {
+          const { done, value } = await R.read(); if (done) break; this.rx = performance.now(); if (skip >= value.length) { skip -= value.length; continue; } s += T.decode(value.subarray(skip)); skip = 0;
+          if (!q) { const m = /BGM\.add\("\w+","([\w+/=]+)","/.exec(s); if (!m) { if (s.length > 2e5) break; continue; } const h = m.index + m[0].length; s = s.slice(h); at += h; q = this.P[k] = this.siz(m[1]); q.u = new Uint8Array(q.o[q.n]); q.w = 0; t0 = performance.now(); }
+          const e = s.indexOf('"'), n = (e < 0 ? s.length : e) & ~3; if (n) { const x = bgB64(s.slice(0, n)); q.u.set(x, q.w); q.w += x.length; s = s.slice(n); at += n; while (q.have < q.n && q.o[q.have + 1] <= q.w) q.have++; }
+          const all = q.n * 1024 / 48000; q.v = q.w / q.u.length * all / Math.max(0.3, (performance.now() - t0) / 1000);   // 下载比播放快几倍
+          if (this.st[k] === 1 && q.have * 1024 / 48000 > Math.max(6, all * (1 - q.v) + 4)) { this.st[k] = 2; setTimeout(() => this.tick()); }
+        }
+        if (!q) got = false;   // 读到了，但不是音乐
+      } catch (x) { C.abort(); } finally { clearInterval(tm); }
+      if (q && q.have === q.n) { this.st[k] = 2; setTimeout(() => this.tick()); return; } if (!got) break; await new Promise(r => setTimeout(r, 400 * 3 ** i));
+    }
+    this.tag(k);
   },
   // 录音解说有二十多 MB：让音乐先走，响起来再去读录音。网很慢时等音乐整首下完，免得两边抢，音乐断断续续
   first(fn) {
@@ -2490,7 +2495,7 @@ const BGM = {
       const q = this.P.steal, s = this.st.steal, w = performance.now() - t; if (!on() || s === -1 || s === 2 && (q.have === q.n || q.v > 5) || w > (s === 2 ? 40000 : 6000)) { this.vx = true; fn(); } else setTimeout(go, 80);
     }; go();
   },
-  // 一首都读不到（没有 bgm 文件夹）：整个游戏用回原来现场合成的音乐。过十几秒再试，最多三次
+  // 一首都读不到（没有 bgm 文件夹，或者断网）：整个游戏用回原来现场合成的音乐。过十几秒再试，三次以后在网站上改成每分钟试一次
   dead() { return Object.keys(this.rn).length > 0 && !Object.values(this.st).includes(2); },
   // ---------- 解码：取第 a 到 b 帧，每帧前面补 7 个字节的头，就能单独解开 ----------
   raw(k, a, b) {
@@ -2513,7 +2518,7 @@ const BGM = {
   // 提前几秒排好：每次解一段，接在上一段后面
   feed(D) {
     const q = this.P[D.k]; if (!q || D.busy || D.dead || D.ct && D.ct - AC.currentTime > BGA) return; const T = BGT[D.k], p0 = D.p; let p1 = p0 + (D.ct ? 4 : 2); if (T.b - p1 < 1) p1 = T.b; if (this.last(q, p1 + BGX + 0.02) > q.have) return; D.busy = true;   // 还没下载到这里：等一等再来
-    this.dec(D.k, p0, p1 + BGX + 0.02).then(R => { D.busy = false; if (!D.dead) { this.put(D, R, p0, p1); if (D.ct - AC.currentTime < BGA) this.feed(D); } }, () => { D.busy = false; D.bad = (D.bad || 0) + 1; if (D.bad > 2) { this.st[D.k] = -1; this.rn[D.k] = 9; delete this.P[D.k]; if (this.D === D) this.D = null; this.kill(D); } });
+    this.dec(D.k, p0, p1 + BGX + 0.02).then(R => { D.busy = false; if (!D.dead) { this.put(D, R, p0, p1); if (D.ct - AC.currentTime < BGA) this.feed(D); } }, () => { D.busy = false; D.bad = (D.bad || 0) + 1; if (D.bad > 2) { this.st[D.k] = -1; this.rn[D.k] = 99; delete this.P[D.k]; if (this.D === D) this.D = null; this.kill(D); } });
   },
   put(D, R, p0, p1) {
     const T = BGT[D.k], now = AC.currentTime, one = !D.ct, q = x => Math.round(x * AC.sampleRate) / AC.sampleRate, t = q(one ? Math.max(D.when, now + 0.02) : Math.max(D.ct, now + 0.01)), L = q(p1 - p0), s = AC.createBufferSource(), g = AC.createGain(); s.buffer = R.B; s.connect(g); g.connect(D.g); g.gain.value = one && !p0 ? 1 : 0;   // 时间都落在整数采样上；音量先归零，不然第一个采样会漏出来，听着是一下「嗒」
@@ -17668,7 +17673,8 @@ function opusCaf(Z, D) {
 }
 const VOX = {
   ix: new Map(), data: {}, st: {}, mem: new Map(), sec: 0, o0: null, fmt: '', bad: false,
-  need(n) { if (this.st[n] || typeof document === 'undefined' || !document.head || !document.head.appendChild) return; this.st[n] = 1; const s = document.createElement('script'); s.src = `voice/${n}.js`; s.async = true; s.onerror = () => { this.st[n] = -1; this.told(n); }; document.head.appendChild(s); },
+  no: {},
+  need(n, re) { if (this.st[n] && !re || this.st[n] === 2 || typeof document === 'undefined' || !document.head || !document.head.appendChild) return; if (!re) this.st[n] = 1; const s = document.createElement('script'); s.src = `voice/${n}.js`; s.async = true; s.onerror = () => { const c = this.no[n] = (this.no[n] || 0) + 1; s.remove(); this.st[n] = -1; if (!re) this.told(n); if (c < 4) setTimeout(() => this.need(n, 1), 5000 * c); }; document.head.appendChild(s); },
   told(n) { if (n !== 'core') return; if (!$('settings').classList.contains('hide')) renderSettings(); if (Cast.want) castTest(); },
   add(n, meta, data) { let o = 0; for (const m of meta.split(' ')) { const [k, b, d] = m.split('.'), L = Math.ceil(parseInt(b, 36) / 3) * 4; this.ix.set(k, [n, o, L, parseInt(d, 36) / 100]); o += L; } this.data[n] = data; this.st[n] = 2; this.told(n); },
   ready() { return this.st.core === 2 && !this.bad; }, gone() { return this.st.core === -1 || this.bad; },
