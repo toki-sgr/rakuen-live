@@ -2453,25 +2453,54 @@ const BGT = {
   win: { n: '再见一击', e: 'Walk-Off', bpm: 112, a: 11.594146, b: 88.737, no: [99, 99], to: 4 }
 };
 const BGX = 0.014, BGA = 5, bgVis = id => !$(id).classList.contains('hide');   // 接缝交叉多久；提前排好几秒
+const bgB64 = s => { if (Uint8Array.fromBase64) return Uint8Array.fromBase64(s); const z = atob(s), n = z.length, u = new Uint8Array(n); for (let i = 0; i < n; i++) u[i] = z.charCodeAt(i); return u; };
 const BGM = {
   P: {}, st: {}, rn: {}, rt: {}, D: null, out: [], pos: {}, R: {}, S: null, sig: '', syn: false, synAt: 0, pv: '', party: false, wg: null, told: {}, nx: null, np: 0,
   // ---------- 读文件 ----------
+  // st：1 正在读，2 可以放了（可能后面还在下载），-1 读不到。P[k]：o 每帧从哪儿开始，n 共几帧，have 已经有几帧，数据在 d（整段文字）或 u（边下边解）里
   load(k) {
-    if (!BGT[k] || this.st[k] > 0 || typeof document === 'undefined' || !document.head || !document.head.appendChild) return; const t = performance.now(); if (this.st[k] < 0 && (this.rn[k] > 2 || t < this.rt[k])) return;
-    this.st[k] = 1; const s = document.createElement('script'), end = () => { if (s.remove) s.remove(); if (this.st[k] !== 2) { this.st[k] = -1; this.rn[k] = (this.rn[k] || 0) + 1; this.rt[k] = performance.now() + 12000; } this.tick(); }; s.src = `bgm/${k}.js`; s.async = true; s.onload = s.onerror = end; document.head.appendChild(s);
+    if (!BGT[k] || this.st[k] > 0 || typeof document === 'undefined' || !document.head || !document.head.appendChild) return; if (this.st[k] < 0 && (this.rn[k] > 2 || performance.now() < this.rt[k])) return;
+    this.st[k] = 1; if (/^http/.test(location.protocol) && [typeof fetch, typeof AbortController, typeof TextDecoder].every(x => x === 'function')) this.pull(k); else this.tag(k);
   },
+  // 整个读进来：直接双击打开的页面只能这样；网站上边下边放不成的时候也走这条
+  tag(k) { const s = document.createElement('script'), end = () => { if (s.remove) s.remove(); const q = this.P[k]; if (!q || q.have < q.n) this.fail(k); this.tick(); }; s.src = `bgm/${k}.js`; s.async = true; s.onload = s.onerror = end; document.head.appendChild(s); },
+  fail(k) { this.st[k] = -1; this.rn[k] = (this.rn[k] || 0) + 1; this.rt[k] = performance.now() + 12000; if (this.D && this.D.k === k) this.fade(this.D, 0.8); delete this.P[k]; },
+  siz(s) { const z = bgB64(s), n = z.length / 2, o = new Uint32Array(n + 1); for (let i = 0; i < n; i++) o[i + 1] = o[i] + z[i * 2] + z[i * 2 + 1] * 256; return { o, n, have: 0 }; },
   // 每个文件自己调用：每帧多长、全部数据
-  add(k, s, d) { const z = atob(s), n = z.length / 2, o = new Uint32Array(n + 1); for (let i = 0; i < n; i++) o[i + 1] = o[i] + z.charCodeAt(i * 2) + z.charCodeAt(i * 2 + 1) * 256; this.P[k] = { o, d, n }; this.st[k] = 2; },
+  add(k, s, d) { const q = this.siz(s); q.d = d; q.have = q.n; this.P[k] = q; this.st[k] = 2; },
+  // 网站上边下边放：先到几秒就先响，不等整首。网速比播放还慢时，多攒一些再开始，免得中途断掉
+  async pull(k) {
+    const C = new AbortController(), T = new TextDecoder('latin1'); let s = '', q = null, t0 = 0, tm = 0; const wait = ms => { clearTimeout(tm); tm = setTimeout(() => C.abort(), ms); };
+    try {
+      wait(12000); const r = await fetch(`bgm/${k}.js`, { signal: C.signal, priority: 'high' }); if (!r.ok || !r.body) throw 0; const R = r.body.getReader();
+      for (;;) {
+        const { done, value } = await R.read(); if (done) break; wait(20000); s += T.decode(value);
+        if (!q) { const m = /BGM\.add\("\w+","([\w+/=]+)","/.exec(s); if (!m) { if (s.length > 2e5) throw 0; continue; } s = s.slice(m.index + m[0].length); q = this.P[k] = this.siz(m[1]); q.u = new Uint8Array(q.o[q.n]); q.w = 0; t0 = performance.now(); }
+        const e = s.indexOf('"'), n = (e < 0 ? s.length : e) & ~3; if (n) { const x = bgB64(s.slice(0, n)); q.u.set(x, q.w); q.w += x.length; s = s.slice(n); while (q.have < q.n && q.o[q.have + 1] <= q.w) q.have++; }
+        const all = q.n * 1024 / 48000; q.v = q.w / q.u.length * all / Math.max(0.3, (performance.now() - t0) / 1000);   // 下载比播放快几倍
+        if (this.st[k] === 1 && q.have * 1024 / 48000 > Math.max(6, all * (1 - q.v) + 4)) { this.st[k] = 2; setTimeout(() => this.tick()); }
+      }
+      if (!q || q.have < q.n) throw 0; this.st[k] = 2; setTimeout(() => this.tick());
+    } catch (x) { C.abort(); this.tag(k); } finally { clearTimeout(tm); }
+  },
+  // 录音解说有二十多 MB：让音乐先走，响起来再去读录音。网很慢时等音乐整首下完，免得两边抢，音乐断断续续
+  first(fn) {
+    if (typeof document === 'undefined' || !document.head || !document.head.appendChild) return fn(); const t = performance.now(), on = () => SND.music && SND.vMus > 0; if (on()) this.load('steal');
+    const go = () => {
+      const q = this.P.steal, s = this.st.steal, w = performance.now() - t; if (!on() || s === -1 || s === 2 && (q.have === q.n || q.v > 5) || w > (s === 2 ? 40000 : 6000)) { this.vx = true; fn(); } else setTimeout(go, 80);
+    }; go();
+  },
   // 一首都读不到（没有 bgm 文件夹）：整个游戏用回原来现场合成的音乐。过十几秒再试，最多三次
   dead() { return Object.keys(this.rn).length > 0 && !Object.values(this.st).includes(2); },
   // ---------- 解码：取第 a 到 b 帧，每帧前面补 7 个字节的头，就能单独解开 ----------
   raw(k, a, b) {
-    const q = this.P[k], n0 = q.o[a], n1 = q.o[b], c = Math.floor(n0 / 3), s = q.d.substr(c * 4, (Math.ceil(n1 / 3) - c) * 4), f8 = Uint8Array.fromBase64, x = f8 ? f8.call(Uint8Array, s) : atob(s), u = new Uint8Array(n1 - n0 + 7 * (b - a)); let i = n0 - c * 3, j = 0;
-    for (let f = a; f < b; f++) { const L = q.o[f + 1] - q.o[f], T = L + 7; u[j] = 255; u[j + 1] = 241; u[j + 2] = 76; u[j + 3] = 128 | T >> 11; u[j + 4] = T >> 3 & 255; u[j + 5] = (T & 7) << 5 | 31; u[j + 6] = 252; j += 7; if (f8) { u.set(x.subarray(i, i + L), j); i += L; j += L; } else for (const e = j + L; j < e;) u[j++] = x.charCodeAt(i++); } return u.buffer;
+    const q = this.P[k], n0 = q.o[a], n1 = q.o[b], u = new Uint8Array(n1 - n0 + 7 * (b - a)); let x = q.u, i = n0, j = 0; if (!x) { const c = Math.floor(n0 / 3); x = bgB64(q.d.substr(c * 4, (Math.ceil(n1 / 3) - c) * 4)); i -= c * 3; }
+    for (let f = a; f < b; f++) { const L = q.o[f + 1] - q.o[f], T = L + 7; u[j] = 255; u[j + 1] = 241; u[j + 2] = 76; u[j + 3] = 128 | T >> 11; u[j + 4] = T >> 3 & 255; u[j + 5] = (T & 7) << 5 | 31; u[j + 6] = 252; j += 7; u.set(x.subarray(i, i + L), j); i += L; j += L; } return u.buffer;
   },
   // 有的浏览器会把每段开头的 2112 个采样切掉：看解出来少了多少（取 64 的倍数，差一两个采样不算），就知道从哪儿数起。帧号取 5 的倍数，换算到 44.1 kHz 也正好是整数
+  last(q, t) { return Math.min(q.n, Math.ceil((Math.ceil((2112 + t * 48000) / 1024) + 2) / 5) * 5); },   // 放到 t 秒，要用到第几帧
   dec(k, t0, t1) {
-    const q = this.P[k], fr = t => (2112 + t * 48000) / 1024, a = Math.max(0, Math.floor((Math.floor(fr(t0)) - 4) / 5) * 5), b = Math.min(q.n, Math.ceil((Math.ceil(fr(t1)) + 2) / 5) * 5);
+    const q = this.P[k], a = Math.max(0, Math.floor((Math.floor((2112 + t0 * 48000) / 1024) - 4) / 5) * 5), b = this.last(q, t1);
     return new Promise((ok, no) => { try { const p = AC.decodeAudioData(this.raw(k, a, b), ok, no); if (p && p.catch) p.catch(no); } catch (x) { no(x); } }).then(B => ({ B, o: Math.max(0, t0 - (a * 1024 - 2112 + Math.round(((b - a) * 1024 - B.duration * 48000) / 64) * 64) / 48000) }));
   },
   // ---------- 一首歌 ----------
@@ -2483,7 +2512,7 @@ const BGM = {
   },
   // 提前几秒排好：每次解一段，接在上一段后面
   feed(D) {
-    if (D.busy || D.dead || D.ct && D.ct - AC.currentTime > BGA) return; const T = BGT[D.k], p0 = D.p; let p1 = p0 + (D.ct ? 4 : 2); if (T.b - p1 < 1) p1 = T.b; D.busy = true;
+    const q = this.P[D.k]; if (!q || D.busy || D.dead || D.ct && D.ct - AC.currentTime > BGA) return; const T = BGT[D.k], p0 = D.p; let p1 = p0 + (D.ct ? 4 : 2); if (T.b - p1 < 1) p1 = T.b; if (this.last(q, p1 + BGX + 0.02) > q.have) return; D.busy = true;   // 还没下载到这里：等一等再来
     this.dec(D.k, p0, p1 + BGX + 0.02).then(R => { D.busy = false; if (!D.dead) { this.put(D, R, p0, p1); if (D.ct - AC.currentTime < BGA) this.feed(D); } }, () => { D.busy = false; D.bad = (D.bad || 0) + 1; if (D.bad > 2) { this.st[D.k] = -1; this.rn[D.k] = 9; delete this.P[D.k]; if (this.D === D) this.D = null; this.kill(D); } });
   },
   put(D, R, p0, p1) {
@@ -2534,8 +2563,8 @@ const BGM = {
     else if (this.D) { const D = this.D; if (S.v && Math.abs(D.v - S.v) > 0.01) { D.v = S.v; D.g.gain.setTargetAtTime(S.v, t, 0.2); } this.feed(D); }
     this.warm(); npStep();
   },
-  // 用得上的提前读：先「排阵」，进了选人页再读赢球那首。其余两首轮到时才读
-  warm() { if (this.st.steal === 2) this.load('order'); if (this.st.order === 2 && (game || bgVis('lineup'))) this.load('win'); },
+  // 用得上的提前读，但不跟录音解说抢：录音读完了，先读「排阵」，进了选人页再读赢球那首。其余两首轮到时才读
+  warm() { const ok = k => { const q = this.P[k]; return q && q.have === q.n; }; if (!this.vx || !ok('steal') || Object.values(VOX.st).includes(1)) return; this.load('order'); if (ok('order') && (game || bgVis('lineup'))) this.load('win'); },
   // 夺冠时曲子马上就响，不再叠原来那句小号
   has(k) { return !!(AC && SND.music && SND.vMus > 0 && this.st[k] === 2); },
   // ---------- 歌名 ----------
@@ -2573,7 +2602,7 @@ function gateInit() {
 }
 // 手机要手指抬起来才算「点过」；接完电话回来声音也会被停掉。只要还没响，下一次碰屏幕就再试
 for (const k of ['pointerup', 'click', 'keydown']) addEventListener(k, () => { if (!AC || AC.state !== 'running') audio(); }, true);
-setInterval(() => BGM.tick(), 110); setTimeout(() => { if (SND.music) BGM.load('steal'); }, 350);
+setInterval(() => BGM.tick(), 110);
 // 乐器
 function env(o, vol, a, d, t, to) { const g = AC.createGain(); g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(vol, t + a); g.gain.setValueAtTime(vol, t + Math.max(a, d * 0.6)); g.gain.linearRampToValueAtTime(0, t + d); for (const x of o) { x.connect(g); x.start(t); x.stop(t + d + 0.02); } g.connect(to); return g; }
 const osc = (type, f, det = 0) => { const o = AC.createOscillator(); o.type = type; o.frequency.value = f; o.detune.value = det; return o; };
@@ -18165,7 +18194,7 @@ $('lgBtn').addEventListener('click', () => { audio(); SFX.click(); lgLive = true
 $('lgBack').addEventListener('click', () => { $('league').classList.add('hide'); $('title').classList.remove('hide'); lgLive = false; if (lgPicking && LG) lgPicking = false; pkSel = venKey = null; syncGrow(false); loadEx(); applyVenue(); setView('title'); updateRecords(); updateMenu(); });
 $('setBtn').addEventListener('click', () => { audio(); renderSettings(); $('settings').classList.remove('hide'); });
 $('setDone').addEventListener('click', () => { SFX.click(); $('settings').classList.add('hide'); });
-renderSettings(); SYS.warm(); voxLoad();
+renderSettings(); SYS.warm(); BGM.first(voxLoad);
 
 // ============ 赛前调整棒次：拖动换位，或点两人互换 ============
 // ================= v31 · 排阵页：上面九张海报是打线，下面一张表，右边一位的大海报 =================
