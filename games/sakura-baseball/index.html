@@ -2441,6 +2441,65 @@ const Music = {
   vol() { return SND.music && BGM.syn ? 0.62 * (SND.vMus ?? 1) * this.duck * (this.mood === 'game' ? 1.45 : 1) : 0; },
   setDuck(k) { if (!BUS || k === this.duck) return; this.duck = k; BUS.music.gain.setTargetAtTime(this.vol(), AC.currentTime, 0.25); }
 };
+// ================= 网站上读大文件：录音二十多 MB，配乐一首四 MB =================
+// 一次只下一个，要紧的先下：现在要听的歌 → 录音 → 其余的歌。来了更要紧的，正在下的先停，以后从停的地方接着下；断线了也一样。
+// 下过的每满 1 MB 就存进浏览器，下次打开先问一声文件换过没有，没换就不用再下。直接双击打开的页面不走这里，整个文件当脚本读
+const NET = {
+  A: {}, now: null, rx: 0, ever: false, no: false, hold: 0, bx: null, bp: null, PZ: 1 << 20,
+  on() { return !this.no && /^http/.test(location.protocol) && [typeof fetch, typeof AbortController, typeof TextDecoder].every(x => x === 'function'); },
+  // o：k 是哪首歌，r 是录音排第几；eat(数据, 每秒多少字节) 一段一段喂，给 null 是从头再来，返回 false 是内容不对；full() 齐了没有；end(成没成)
+  add(url, o) { if (this.A[url]) return; this.A[url] = { url, at: 0, n: 0, tag: '', bad: 0, seen: false, all: false, pc: new Uint8Array(this.PZ), len: 0, ...o }; o.eat(null); setTimeout(() => this.go()); },
+  // 越小越先，9 是现在不用下
+  rank(j) { return j.k ? BGM.need(j.k, j === this.now) : j.r; },
+  go() {
+    let b = null, r = 9; for (const u in this.A) { const q = this.rank(this.A[u]); if (q < r) { b = this.A[u]; r = q; } } const J = this.now;
+    if (J) { if (J !== b && (this.rank(J) > r || this.rank(J) > 8)) { J.cut = true; J.C.abort(); } } else if (b && performance.now() >= this.hold) this.run(b);
+  },
+  tag(r) { return (r.headers.get('etag') || '').replace(/^W\/|"/g, ''); },
+  async run(j) {
+    this.now = j; j.cut = false; const C = j.C = new AbortController(), t1 = performance.now(), a0 = j.at, tm = setInterval(() => { if (performance.now() - Math.max(this.rx, t1) > 9000) C.abort(); else this.go(); }, 400); let how = '';   // 九秒什么都没收到：当作断线
+    try {
+      if (!j.seen) { await this.old(j, C.signal); j.seen = true; }
+      if (j.all) how = 'ok';
+      else {
+        const o = { signal: C.signal, priority: 'high' }; if (j.at) { o.cache = 'no-store'; o.headers = { Range: `bytes=${j.at}-` }; if (j.tag) o.headers['If-Range'] = `"${j.tag}"`; } const r = await fetch(j.url, o);
+        if (!r.ok || !r.body) how = 'no';
+        else {
+          const tag = this.tag(r); if (j.at && tag !== j.tag) { this.anew(j); if (r.status === 206) throw 0; } j.tag = tag; const R = r.body.getReader(); let skip = r.status === 206 ? 0 : j.at, t0 = 0, b0 = j.at;
+          while (!how) {
+            const { done, value: v } = await R.read(); if (done) { how = j.full() ? 'ok' : j.at ? '' : 'no'; if (how === 'ok') this.keep(j, 1); break; }
+            this.rx = performance.now(); this.ever = true; if (skip >= v.length) { skip -= v.length; continue; } const u = skip ? v.subarray(skip) : v; skip = 0; if (!t0) t0 = this.rx; if (!this.take(j, u, (j.at + u.length - b0) / Math.max(0.3, (this.rx - t0) / 1000))) how = 'no';
+          }
+        }
+      }
+    } catch (e) { }
+    C.abort(); clearInterval(tm); this.now = null; const t = performance.now();
+    if (how) { delete this.A[j.url]; if (how === 'no') this.wipe(j.url); j.end(how === 'ok'); }
+    else if (!j.cut) { j.bad = j.at > a0 ? 1 : j.bad + 1; if (j.bad > (this.ever ? 5 : 1)) { delete this.A[j.url]; j.end(false); } else this.hold = t + 400 * 3 ** (j.bad - 1); }
+    setTimeout(() => this.go(), Math.max(0, this.hold - t) + 5);
+  },
+  take(j, u, bps) {
+    if (j.eat(u, bps) === false) return false; j.at += u.length;
+    for (let i = 0; i < u.length;) { const m = Math.min(u.length - i, this.PZ - j.len); j.pc.set(u.subarray(i, i + m), j.len); j.len += m; i += m; if (j.len === this.PZ) this.keep(j); } return true;
+  },
+  anew(j) { j.at = j.n = j.len = 0; j.tag = ''; j.eat(null); this.wipe(j.url); },
+  // ---------- 存在浏览器里的 ----------
+  box() { return this.bp || (this.bp = (async () => { try { return this.bx = await Promise.race([caches.open('sakura-baseball'), new Promise(r => setTimeout(r, 1500, null))]); } catch (e) { return null; } })()); },
+  keep(j, end) { const i = j.n++; if (this.bx && j.tag) this.bx.put(`${j.url}?${i}`, new Response(j.pc.slice(0, j.len), { headers: { 'x-tag': j.tag, ...(end ? { 'x-end': '1' } : {}) } })).catch(() => { this.bx = null; }); j.len = 0; },   // 存不下了：不再存，照样能玩
+  async wipe(url) { try { for (let i = 0; this.bx && await this.bx.delete(`${url}?${i}`); i++); } catch (e) { } },
+  // 网站上现在是哪一版；三秒内问不到就当没换
+  async ask(url) { const C = new AbortController(), t = setTimeout(() => C.abort(), 3000); try { const r = await fetch(url, { method: 'HEAD', cache: 'no-store', signal: C.signal }); return r.ok ? this.tag(r) : r.status === 404 ? '-' : ''; } catch (e) { return ''; } finally { clearTimeout(t); } },
+  async old(j, sig) {
+    const B = await this.box(), stop = () => { if (sig.aborted) throw 0; }; stop();
+    while (B) {
+      const r = await B.match(`${j.url}?${j.n}`); stop(); if (!r) return; const t = r.headers.get('x-tag'); if (!j.n) { const x = await this.ask(j.url); stop(); if (x && x !== t) return this.wipe(j.url); j.tag = t; } else if (t !== j.tag) return;
+      const u = new Uint8Array(await r.arrayBuffer()); stop(); if (j.eat(u, 1e9) === false) return this.anew(j); j.n++; j.at += u.length; if (r.headers.get('x-end')) { if (j.full()) j.all = true; else this.anew(j); return; }
+    }
+  },
+  // 当脚本读得到，自己下却一次都没成过：这个地方不许自己下。以后全都当脚本读
+  quit() { this.no = true; for (const u in this.A) { const j = this.A[u]; delete this.A[u]; j.end(false); } }
+};
+addEventListener('online', () => { NET.hold = 0; NET.go(); });
 // ================= v31.1 · 配乐：五首原创曲子，只在系统界面放；比赛进行中没有音乐。歌一换就写出歌名 =================
 // 曲子在 bgm/ 文件夹里，一首一个 js，里面是编码好的 AAC 原数据，没有再压一遍。
 // 放的时候每次只解开几秒，一段接一段：接缝处前后两段内容完全相同，交叉一下就听不出来。省内存，点一下也马上能响。
@@ -2455,50 +2514,37 @@ const BGT = {
 const BGX = 0.014, BGA = 5, bgVis = id => !$(id).classList.contains('hide');   // 接缝交叉多久；提前排好几秒
 const bgB64 = s => { if (Uint8Array.fromBase64) return Uint8Array.fromBase64(s); const z = atob(s), n = z.length, u = new Uint8Array(n); for (let i = 0; i < n; i++) u[i] = z.charCodeAt(i); return u; };
 const BGM = {
-  P: {}, st: {}, rn: {}, rt: {}, D: null, out: [], pos: {}, R: {}, S: null, sig: '', syn: false, synAt: 0, pv: '', party: false, wg: null, told: {}, nx: null, np: 0, vx: false, rx: 0, J: {}, W: {},
+  P: {}, st: {}, rn: {}, rt: {}, D: null, out: [], pos: {}, R: {}, S: null, sig: '', syn: false, synAt: 0, pv: '', party: false, wg: null, told: {}, nx: null, np: 0, vx: false, W: {},
   // ---------- 读文件 ----------
   // st：1 正在读，2 可以放了（可能后面还在下载），-1 读不到。P[k]：o 每帧从哪儿开始，n 共几帧，have 已经有几帧，数据在 d（整段文字）或 u（边下边解）里
   load(k) {
-    if (!BGT[k] || this.st[k] > 0 || typeof document === 'undefined' || !document.head || !document.head.appendChild) return; const net = /^http/.test(location.protocol); if (this.st[k] < 0 && (this.rn[k] > (net ? 50 : 2) || performance.now() < this.rt[k])) return;
-    this.st[k] = 1; if (net && [typeof fetch, typeof AbortController, typeof TextDecoder].every(x => x === 'function')) this.pull(k); else this.tag(k);
+    if (!BGT[k] || this.st[k] > 0 || typeof document === 'undefined' || !document.head || !document.head.appendChild) return; if (this.st[k] < 0 && (this.rn[k] > (/^http/.test(location.protocol) ? 50 : 2) || performance.now() < this.rt[k])) return;
+    this.st[k] = 1; if (NET.on()) NET.add(`bgm/${k}.js`, { k, eat: (u, v) => this.eat(k, u, v), full: () => { const q = this.P[k]; return !!q && q.have === q.n; }, end: ok => { delete this.W[k]; if (ok) { this.st[k] = 2; this.tick(); } else this.tag(k); } }); else this.tag(k);
   },
   // 整个读进来：直接双击打开的页面只能这样；网站上边下边放不成的时候也走这条
-  tag(k) { const s = document.createElement('script'), end = () => { if (s.remove) s.remove(); const q = this.P[k]; delete this.J[k]; delete this.W[k]; if (!q || q.have < q.n) this.fail(k); this.tick(); }; s.src = `bgm/${k}.js`; s.async = true; s.onload = s.onerror = end; document.head.appendChild(s); },
+  tag(k) { const s = document.createElement('script'), end = () => { if (s.remove) s.remove(); const q = this.P[k]; if (!q || q.have < q.n) this.fail(k); else if (NET.on() && !NET.ever) NET.quit(); this.tick(); }; s.src = `bgm/${k}.js`; s.async = true; s.onload = s.onerror = end; document.head.appendChild(s); },
   fail(k) { this.st[k] = -1; this.rn[k] = (this.rn[k] || 0) + 1; this.rt[k] = performance.now() + (this.rn[k] > 2 ? 60000 : 12000); if (this.D && this.D.k === k) this.fade(this.D, 0.8); delete this.P[k]; },
   siz(s) { const z = bgB64(s), n = z.length / 2, o = new Uint32Array(n + 1); for (let i = 0; i < n; i++) o[i + 1] = o[i] + z[i * 2] + z[i * 2 + 1] * 256; return { o, n, have: 0 }; },
   // 每个文件自己调用：每帧多长、全部数据
   add(k, s, d) { const q = this.siz(s); q.d = d; q.have = q.n; this.P[k] = q; this.st[k] = 2; },
-  // 网站上边下边放：先到几秒就先响，不等整首。网速比播放还慢时，多攒一些再开始，免得中途断掉。断线了就从断的地方接着下，最多试四次
-  // W[k] 记着下到哪儿了：s 是收到了还没解的字，at 是它从文件的第几个字节开始。J[k] 是正在下的那一趟
-  async pull(k) {
-    if (this.J[k]) return; const J = this.J[k] = { off: false, C: null }, T = new TextDecoder('latin1'), url = `bgm/${k}.js`, w = this.W[k] || (this.W[k] = { s: '', at: 0, q: null }), again = w.at > 0; let got = again;
-    for (let i = 0; i < 4 && !J.off; i++) {
-      const C = J.C = new AbortController(), t1 = performance.now(), p = w.at + w.s.length, tm = setInterval(() => { if (performance.now() - Math.max(this.rx, t1) > 9000) C.abort(); }, 1000); let t0 = 0, w0 = 0;   // 九秒什么都没收到（别的歌也没有）：当作断线
-      try {
-        const o = { signal: C.signal, priority: 'high' }; if (p && (i & 1) !== (again ? 1 : 0)) o.headers = { Range: `bytes=${p}-` }; const r = await fetch(url, o); if (!r.ok || !r.body) { got = false; break; } got = true; const R = r.body.getReader(); let skip = r.status === 206 ? 0 : p;
-        for (;;) {
-          const { done, value } = await R.read(); if (done) break; this.rx = performance.now(); if (skip >= value.length) { skip -= value.length; continue; } w.s += T.decode(value.subarray(skip)); skip = 0;
-          if (!w.q) { const m = /BGM\.add\("\w+","([\w+/=]+)","/.exec(w.s); if (!m) { if (w.s.length > 2e5) break; continue; } const h = m.index + m[0].length, q = w.q = this.P[k] = this.siz(m[1]); w.s = w.s.slice(h); w.at += h; q.u = new Uint8Array(q.o[q.n]); q.w = 0; }
-          const q = w.q; if (!t0) { t0 = performance.now(); w0 = q.w; } const e = w.s.indexOf('"'), n = (e < 0 ? w.s.length : e) & ~3; if (n) { const x = bgB64(w.s.slice(0, n)); q.u.set(x, q.w); q.w += x.length; w.s = w.s.slice(n); w.at += n; while (q.have < q.n && q.o[q.have + 1] <= q.w) q.have++; }
-          const all = q.n * 1024 / 48000; q.v = (q.w - w0) / q.u.length * all / Math.max(0.3, (performance.now() - t0) / 1000);   // 下载比播放快几倍
-          if (this.st[k] === 1 && this.rdy(k, 0)) { this.st[k] = 2; setTimeout(() => this.tick()); }
-        }
-        if (!w.q) got = false;   // 读到了，但不是音乐
-      } catch (x) { C.abort(); } finally { clearInterval(tm); }
-      if (w.q && w.q.have === w.q.n) { delete this.J[k]; delete this.W[k]; this.st[k] = 2; setTimeout(() => this.tick()); return; } if (J.off || !got) break; await new Promise(r => setTimeout(r, 400 * 3 ** i));
-    }
-    if (J.off) { delete this.J[k]; if (this.st[k] === 1) this.st[k] = 0; } else this.tag(k);
+  // 网站上边下边放：NET 每收到一段就喂进来，先到几秒就先响，不等整首。u 是空的：从头再来；bps 每秒下多少字节
+  eat(k, u, bps) {
+    if (!u) { this.W[k] = { s: '', q: null, T: new TextDecoder('latin1') }; return; } const w = this.W[k]; w.s += w.T.decode(u);
+    if (!w.q) { const m = /BGM\.add\("\w+","([\w+/=]+)","/.exec(w.s); if (!m) return w.s.length < 2e5; const q = w.q = this.P[k] = this.siz(m[1]); w.s = w.s.slice(m.index + m[0].length); q.u = new Uint8Array(q.o[q.n]); q.w = 0; }
+    const q = w.q, e = w.s.indexOf('"'), n = (e < 0 ? w.s.length : e) & ~3; if (n) { const x = bgB64(w.s.slice(0, n)); q.u.set(x, q.w); q.w += x.length; w.s = w.s.slice(n); while (q.have < q.n && q.o[q.have + 1] <= q.w) q.have++; }
+    q.v = bps / (q.u.length * 4 / 3) * q.n * 1024 / 48000; if (this.st[k] === 1 && this.rdy(k, 0)) { this.st[k] = 2; setTimeout(() => this.tick()); }   // v：下载比播放快几倍
   },
   // 从第 p 秒开始放，后面攒够了没有：至少 6 秒；网速比播放还慢时再多攒一些
   rdy(k, p) { const q = this.P[k], f = 1024 / 48000; return !!q && (q.have === q.n || q.have * f - p > Math.max(6, (q.n * f - p) * (1 - (q.v || 0)) + 4)); },
-  // 现在就要听 k：别的歌先停下，把网速让给它，以后再接着下
-  only(k) { for (const j in this.J) if (j !== k) { this.J[j].off = true; if (this.J[j].C) this.J[j].C.abort(); } },
-  // 录音解说有二十多 MB：让音乐先走，响起来再去读录音。网很慢时等音乐整首下完，免得两边抢，音乐断断续续
+  // 这首歌急不急，越小越急：要听而还不能放 0；正在放、后面不到 15 秒 1（一旦下起来就下到 60 秒）；录音排 2；正在放的歌剩下的 3；别的歌 4；音乐关着 9
+  need(k, on) {
+    if (!SND.music || !(SND.vMus > 0)) return 9; const S = this.S, D = this.D, w = S ? S.k : 'steal', me = !!D && D.k === k; if (k !== w && !me) return 4; const p = me ? this.where(D) : S && S.top ? 0 : this.cue(k);
+    if (!me && !(this.st[k] === 2 && this.rdy(k, p))) return 0; return this.P[k].have * 1024 / 48000 - p < (on ? 60 : 15) ? 1 : 3;
+  },
+  // 录音解说有二十多 MB：让音乐先走。自己会排队的（NET）马上就能把录音排进去；当脚本读的，等第一首读完
   first(fn) {
     if (typeof document === 'undefined' || !document.head || !document.head.appendChild) return fn(); const t = performance.now(), on = () => SND.music && SND.vMus > 0; if (on()) this.load('steal');
-    const go = () => {
-      const q = this.P.steal, s = this.st.steal, w = performance.now() - t; if (!on() || s === -1 || s === 2 && (q.have === q.n || q.v > 5) || w > (s === 2 ? 40000 : 6000)) { this.vx = true; fn(); } else setTimeout(go, 80);
-    }; go();
+    const go = () => { if (!on() || NET.ever || this.st.steal === 2 || this.st.steal === -1 || performance.now() - t > 6000) { this.vx = true; fn(); } else setTimeout(go, 80); }; go();
   },
   // 一首都读不到（没有 bgm 文件夹，或者断网）：整个游戏用回原来现场合成的音乐。过十几秒再试，三次以后在网站上改成每分钟试一次
   dead() { return Object.keys(this.rn).length > 0 && !Object.values(this.st).includes(2); },
@@ -2567,17 +2613,16 @@ const BGM = {
     let S = this.scene(); if (this.dead()) { this.load('steal'); if (S) this.setSyn(!!(S.syn || S.k)); return; }
     if (!S) S = this.S && this.S.k && this.D ? { ...this.S, k: this.D.k, sc: this.S.sc } : { sc: 'home', k: 'steal', v: 1 };
     const s = S.sc + '|' + S.k; if (s !== this.sig) { this.sig = s; if (this.S) return; }   // 连着两次都一样才算数，翻页时一闪而过的不理
-    this.S = S; let k = S.k, busy = false;
-    if (k && !(this.D && this.D.k === k) && !(this.st[k] === 2 && this.rdy(k, S.top ? 0 : this.cue(k)))) { this.load(k); if (this.st[k] === 2) this.pull(k); if (this.st[k] > 0) { busy = true; this.only(k); } k = this.D && !game ? this.D.k : this.st[k] === -1 && !game ? Object.keys(BGT).find(x => this.st[x] === 2) || '' : ''; }   // 还在读：先接着放现在这首；这一首读不到：放读得到的
+    this.S = S; let k = S.k;
+    if (k && !(this.D && this.D.k === k) && !(this.st[k] === 2 && this.rdy(k, S.top ? 0 : this.cue(k)))) { this.load(k); k = this.D && !game ? this.D.k : this.st[k] === -1 && !game ? Object.keys(BGT).find(x => this.st[x] === 2) || '' : ''; }   // 还在读：先接着放现在这首；这一首读不到：放读得到的
     this.setSyn(!!S.syn, this.D ? 1.1 : 0.05);
     if ((this.D ? this.D.k : '') !== k) { const was = !!this.D; if (was) this.fade(this.D, S.out ?? 0.8); if (k) { this.go(k, was || !game ? S : { gap: 0.3, ...S }); this.tell(k, S); } musTip(); }
     else if (this.D) { const D = this.D; if (S.v && Math.abs(D.v - S.v) > 0.01) { D.v = S.v; D.g.gain.setTargetAtTime(S.v, t, 0.2); } this.feed(D); }
-    this.warm(busy); npStep();
+    this.warm(); if (NET.ever) NET.go(); npStep();
   },
-  // 正在放的这首没下完就接着下。用得上的提前读，一首一首来，也不跟录音解说抢：录音读完了，先读「排阵」，进了选人页再读赢球那首。其余两首轮到时才读
-  warm(busy) {
-    const all = k => { const q = this.P[k]; return q && q.have === q.n; }, D = this.D; if (busy) return; if (D && this.st[D.k] === 2 && !all(D.k)) { if (this.P[D.k].have * 1024 / 48000 - this.where(D) < 20) this.only(D.k); return this.pull(D.k); } if (!this.vx || Object.keys(this.J).length || Object.values(VOX.st).includes(1)) return;
-    for (const k of ['steal', 'order', ...(game || bgVis('lineup') ? ['win'] : [])]) { if (all(k)) continue; if (this.st[k] === 2) this.pull(k); else this.load(k); if (this.st[k] !== -1) return; }
+  // 用得上的提前读：先读「排阵」，进了选人页再读赢球那首；其余两首轮到时才读。会排队的一起交给 NET，它排在录音后面；当脚本读的，等录音读完，一首一首来
+  warm() {
+    if (!this.vx || !NET.ever && Object.values(VOX.st).includes(1)) return; for (const k of ['steal', 'order', ...(game || bgVis('lineup') ? ['win'] : [])]) { this.load(k); if (this.st[k] === 1 && !NET.ever) return; }
   },
   // 夺冠时曲子马上就响，不再叠原来那句小号
   has(k) { return !!(AC && SND.music && SND.vMus > 0 && this.st[k] === 2); },
@@ -17683,7 +17728,11 @@ function opusCaf(Z, D) {
 const VOX = {
   ix: new Map(), data: {}, st: {}, mem: new Map(), sec: 0, o0: null, fmt: '', bad: false,
   no: {},
-  need(n, re) { if (this.st[n] && !re || this.st[n] === 2 || typeof document === 'undefined' || !document.head || !document.head.appendChild) return; if (!re) this.st[n] = 1; const s = document.createElement('script'); s.src = `voice/${n}.js`; s.async = true; s.onerror = () => { const c = this.no[n] = (this.no[n] || 0) + 1; s.remove(); this.st[n] = -1; if (!re) this.told(n); if (c < 4) setTimeout(() => this.need(n, 1), 5000 * c); }; document.head.appendChild(s); },
+  need(n, re) {
+    if (this.st[n] && !re || this.st[n] === 2 || typeof document === 'undefined' || !document.head || !document.head.appendChild) return; if (!re) this.st[n] = 1; if (!NET.on()) return this.tag(n); let s = [], p = [], T = null;
+    NET.add(`voice/${n}.js`, { r: 2 + (n === 'ump' ? 0 : n === 'core' ? 0.2 : n === 'qin' ? 0.3 : 0.1), eat(u) { if (!u) { s = []; T = new TextDecoder('latin1'); return; } s.push(T.decode(u)); return s.length > 1 || 'VOX.add('.startsWith(s[0].slice(0, 8)); }, full() { p = s.join('').split('"'); return p.length === 5; }, end: ok => { s = []; if (ok) this.add(n, p[1], p[3]); else this.tag(n); p = []; } });
+  },
+  tag(n) { const s = document.createElement('script'); s.src = `voice/${n}.js`; s.async = true; s.onload = () => { if (NET.on() && !NET.ever && this.st[n] === 2) NET.quit(); }; s.onerror = () => { const c = this.no[n] = (this.no[n] || 0) + 1; s.remove(); if (this.st[n] !== -1) { this.st[n] = -1; this.told(n); } if (c < 4) setTimeout(() => this.need(n, 1), 5000 * c); }; document.head.appendChild(s); },
   told(n) { if (n !== 'core') return; if (!$('settings').classList.contains('hide')) renderSettings(); if (Cast.want) castTest(); },
   add(n, meta, data) { let o = 0; for (const m of meta.split(' ')) { const [k, b, d] = m.split('.'), L = Math.ceil(parseInt(b, 36) / 3) * 4; this.ix.set(k, [n, o, L, parseInt(d, 36) / 100]); o += L; } this.data[n] = data; this.st[n] = 2; this.told(n); },
   ready() { return this.st.core === 2 && !this.bad; }, gone() { return this.st.core === -1 || this.bad; },
