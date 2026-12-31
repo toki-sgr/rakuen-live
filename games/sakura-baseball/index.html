@@ -1480,6 +1480,13 @@ ol.mg{list-style:none;margin:calc(14*var(--u)) 0 calc(16*var(--u));padding:0;dis
 .phn #board{left:calc(-4*var(--u));bottom:calc(calc(156*var(--u)) + var(--sab));width:calc(190*var(--u));height:calc(28*var(--u))}.phn #board #bdHold{height:calc(28*var(--u));width:calc(92*var(--u));padding:0 calc(8*var(--u));font-size:var(--t)}.phn #board .bb{height:calc(6*var(--u))}
 .phn #comm{left:calc(7*var(--u));font-size:var(--t2);max-width:calc(100vw - calc(20*var(--u)))}.phn #comm>i{padding:calc(5*var(--u)) calc(8*var(--u))}.phn #comm>span{padding:calc(5*var(--u)) calc(10*var(--u))}
 .xlp #comm{bottom:auto;top:var(--ct)}.xlp body:has(#banner.t-l.show) #comm{opacity:0}
+/* 竖屏打击：解说不压投手，也不压球。手机放在棒次表下面，平板放在两张球员卡中间；在标点处换行，一行一条底色 */
+.xlp body.cmv #comm{display:block;left:var(--cvx);top:var(--cvy);width:var(--cvw);max-width:none;line-height:calc(27*var(--u));text-align:var(--cva)}
+.xlp body.cmv #comm::before{content:"";float:right;width:var(--cvs);height:calc(160*var(--u));shape-outside:inset(var(--cvn) 0 0 0)}
+.xlp body.cmv #moh{top:max(calc(var(--ct) + calc(30*var(--u))),calc(var(--cvy) + calc(84*var(--u))))}
+/* 名场面的目标牌：站左边的是右打者，牌就放到右边，不压她的脸；判定牌出来时先让开 */
+.xlp body.cmv.cmr #moh{left:auto;right:calc(8*var(--u));top:calc(var(--ct) + calc(4*var(--u)));align-items:flex-end}.xlp #moh{transition:opacity .16s}.xlp body:not(.cmv):has(#comm.two.show) #moh{top:calc(var(--ct) + calc(48*var(--u)))}.xlp body:has(#pcall.on) #moh,.xlp body:has(#banner.show) #moh,.xlp body:has(#statcast.show) #moh{opacity:0}
+.xlp body.cmv #comm>:is(i,span){display:inline;padding-top:calc(4*var(--u));padding-bottom:calc(4*var(--u));-webkit-box-decoration-break:clone;box-decoration-break:clone;word-break:keep-all;overflow-wrap:anywhere}
 /* 横屏 */
 .xll #snd{bottom:calc(8*var(--u));grid-template-rows:calc(31*var(--u)) calc(33*var(--u));grid-template-columns:calc(104*var(--u)) calc(80*var(--u))}
 .xll #actBtn{bottom:calc(8*var(--u));width:calc(112*var(--u));height:calc(68*var(--u));font-size:calc(22*var(--u))}
@@ -9772,7 +9779,7 @@ const mxNow = () => { const p = curPitcher(); game.mixS = [p.name, `${game.balls
 let cdK = ''; const lab2 = s => `${s[0]}<small>${s[1]}</small>`;
 function updateCards() {
   if (SIMF) return; const el = $('cards');
-  if (!game || game.practice || phase === 'over' || phase === 'switch' || phase === 'replay' || phase === 'cutin' || phase === 'beat') { el.style.display = 'none'; return; }
+  if (!game || game.practice || phase === 'over' || phase === 'switch' || phase === 'replay' || phase === 'cutin' || phase === 'beat') { el.style.display = 'none'; document.body.classList.remove('cmv'); return; }
   el.style.display = 'block'; const live = phase === 'play', b = shownBatter(), p = curPitcher(), bt = offense(), pt = defense(); el.classList.toggle('mini', live); el.classList.toggle('pt', pt === 'bear' && !playerBats()); el.style.setProperty('--of', pcT(bt)); el.style.setProperty('--df', pcT(pt));
   if (!live && lastCard !== b.name + p.name) { const f = lastCard; lastCard = b.name + p.name; cdK = f ? 'in' : ''; }
   const md = Math.round(moodOf(pt, p)), mi = (q, t, no, L) => `<div class="zmi" style="--tc:${pcT(t)}"><s></s><b class="dg">${no}</b><span class="znm" lang="ja">${jG(q.name)}</span>${L}</div>`;
@@ -9780,9 +9787,17 @@ function updateCards() {
   const ch = B._h !== hb || P1._h !== hp; if (B._h !== hb) { B._h = hb; B.innerHTML = hb; } if (P1._h !== hp) { P1._h = hp; P1.innerHTML = hp; } fgScan(el);
   if (ch && live && LAY.m === 'lp') { el.classList.remove('tt'); if (B.getBoundingClientRect().right > P1.getBoundingClientRect().left + 8 * LAY.k) el.classList.add('tt'); }   // 竖屏两条放不下时，能力只写第一个字
   if (cdK === 'in' && !game.auto && !live && !RMQ.matches) { cdK = ''; const c = B.querySelector('.zcur'); if (c) c.animate([{ transform: 'translateX(-40px)', opacity: 0 }, { transform: 'none', opacity: 1 }], { duration: 260, easing: 'cubic-bezier(.2,.9,.2,1)' }); }
-  const r = P1.getBoundingClientRect(), l = B.getBoundingClientRect(), tall = LAY.m === 'lp', bt0 = live && !tall ? $('hud').getBoundingClientRect().bottom : tall ? Math.max(r.bottom, l.bottom) : r.bottom; document.documentElement.style.setProperty('--ct', Math.round(bt0 + 6) + 'px'); CTY = Math.round(bt0 + 6); CLX = r.left; CBX = { l: l.right, r: r.left, lb: l.bottom, rb: r.bottom, live };
+  const r = P1.getBoundingClientRect(), l = B.getBoundingClientRect(), tall = LAY.m === 'lp', bt0 = live && !tall ? $('hud').getBoundingClientRect().bottom : tall ? Math.max(r.bottom, l.bottom) : r.bottom; document.documentElement.style.setProperty('--ct', Math.round(bt0 + 6) + 'px'); CTY = Math.round(bt0 + 6); CLX = r.left; CBX = { l: l.right, r: r.left, lb: l.bottom, rb: r.bottom, live }; commFit(l, r);
 }
-let CBX = null;
+let CBX = null, CMV = '';
+// 竖屏打击时解说放哪：手机上第一行可以伸到右边那张卡旁边，低过投手举起的手以后，到她手边为止；平板两张卡中间有空，就放中间
+function commFit(l, r) {
+  const on = LAY.m === 'lp' && camView === 'bat' && l.height > 40 && ['ready', 'windup', 'pitch', 'call'].includes(phase); document.body.classList.toggle('cmv', on); document.body.classList.toggle('cmr', on && batSide(shownBatter()) < 0); if (!on) return;
+  const k = LAY.k, gap = r.left - l.right, mid = gap > 160 * k; let x = 7 * k, y = l.bottom + 3 * k, w, v, n = 0;
+  if (mid) { x = l.right + 14 * k; y = $('hud').getBoundingClientRect().bottom + 10 * k; w = v = gap - 28 * k; }
+  else { const c = { ...cam }; Object.assign(cam, viewParams('bat')); const a = P(0, 2.2, PZ0), b = P(-0.86, 1.6, PZ0), d = P(0.86, 1.6, PZ0); Object.assign(cam, c); if (!a || !b || !d) return; v = Math.min(b[0], d[0]) - k - x; n = Math.max(0, Math.floor((a[1] + 3 * k - y) / (27 * k))); w = n ? Math.max(v, r.left - 18 * k - x) : v; }
+  const S = { x, y, w, s: w - v, n: n && n * 27 * k + 2 }, h = JSON.stringify(S) + mid; if (h === CMV) return; CMV = h; const R = document.documentElement.style; for (const q in S) R.setProperty('--cv' + q, S[q].toFixed(1) + 'px'); R.setProperty('--cva', mid ? 'center' : 'left');
+}
 // 热区小图：红=打者擅长，蓝=打者弱点；方向和当前画面一致
 function hzGrid(p) {
   const g = hotZones(p), cols = playerBats() === (batSide(p) < 0) ? [0, 1, 2] : [2, 1, 0];
@@ -15975,7 +15990,7 @@ function newMark() { $('honorBtn').classList.toggle('nwb', !!HN.nw); $('verB').c
 // 每出一版，在最前面加一段：[版本, 日期, 一句话, [每一条]]
 /*更新记录开始*/
 const VLOG = [
-  ["34", "2026-12-31", "镜头贴近比赛，能力分真正拉开", ["球打出去以后，镜头贴着接球和传球的人走，人大了三到四成，不再是一大片空草地", "右上角多了跑者小窗：看得到她离垒包多远、有没有被抓到、这一分算不算（设置里可以关）", "结果出来以后不再空等：切到上垒、接杀或转传的人，更快轮到下一位打者", "打击时镜头拉近投手，球一出手就看得清；想要原来的视角，在设置的「打击镜头」里换回广角", "投球机位放低，自己的投手从抬腿到出手都看得到", "击球更有力：平均初速从 78 mph 提到 85 mph，打实的球多了一倍，滚地球不再软绵绵", "能力分真的拉开差距：准度高的少三振，选球好的多保送，力量大的多全垒打", "电脑打者会追坏球，电脑投手也会投偏；左打对右投、右打对左投更占便宜", "配球更像真的：投手落后时多投直球，两好球以后直球和变化球都要防", "电脑教练会看左右投打派代打，领先时换上守备好的人，九局派守护神，危急时提前叫人热身", "自动进行的半局由教练管牛棚，后援不再一投两三局", "十二队的默认棒次都按预计得分排过，最会打的人不再排在第 8 棒", "每个人都去补位：捕手和右外野手跟到一垒后面，投手跑到本垒后面", "双杀时被封杀的跑者会滑垒或让开，转传的人不再被穿过去", "下一棒在准备圈里挥棒；队友冲本垒时，她在旁边打手势，告诉队友要不要滑", "二垒审、跑垒教练和准备圈的人会给追球的守备员让路", "十二队的帽徽都不一样，枫叶队的徽章改成枫叶", "花瓣不再像球；飞行轨迹落地就消失，在白云前面也看得清", "草地有割痕，红土不再像竹席，雨天的草和土重新画过", "规定局数按赛程算，打 9 局的联赛，ERA 和 WHIP 榜不再是空的；别队自动打出来的比分，和你亲手打的水平一致", "关键时刻按比赛顺序排，名字不再写两遍", "触身球、暴投、三垒安打、双杀和延长赛的次数调到接近大联盟", "修好：被三振的打者有时走进对方的休息区", "修好：打者跑过一垒以后，绕着一垒手转圈", "修好：接杀时「出局」写在空草地上", "修好：横着拿手机时，长的解说盖住第 7 到第 9 棒", "修好：暂停时，挥棒偏差的提示还浮在上面", "修好：「还能投 115 球」这种算得太多的预计", "修好：投手卡上 Knuckleball 的名字被分数盖住", "修好：联赛首页「体力低」一栏，名字和体力条叠在一起；选队页的年份从中间断开", "修好：手机竖着拿时，外野手小得只有一个点", "修好：稳稳接住的高飞球，接杀概率也只写三四成；真正难接的球，解说才会夸", "修好：手机竖着拿时，裁判做三振手势的近景被卡片和标题盖住", "修好：手机浏览器里看不到自己的投手，只露出一顶帽子", "修好：手机上长数字挤在一起，「上一个球」最后的 ft 被屏幕边缘切掉", "修好：下雨时，贴着镜头的雨滴会变成一条粗白带闪过去"]],
+  ["34", "2026-12-31", "镜头贴近比赛，能力分真正拉开", ["球打出去以后，镜头贴着接球和传球的人走，人大了三到四成，不再是一大片空草地", "右上角多了跑者小窗：看得到她离垒包多远、有没有被抓到、这一分算不算（设置里可以关）", "结果出来以后不再空等：切到上垒、接杀或转传的人，更快轮到下一位打者", "打击时镜头拉近投手，球一出手就看得清；想要原来的视角，在设置的「打击镜头」里换回广角", "投球机位放低，自己的投手从抬腿到出手都看得到", "击球更有力：平均初速从 78 mph 提到 85 mph，打实的球多了一倍，滚地球不再软绵绵", "能力分真的拉开差距：准度高的少三振，选球好的多保送，力量大的多全垒打", "电脑打者会追坏球，电脑投手也会投偏；左打对右投、右打对左投更占便宜", "配球更像真的：投手落后时多投直球，两好球以后直球和变化球都要防", "电脑教练会看左右投打派代打，领先时换上守备好的人，九局派守护神，危急时提前叫人热身", "自动进行的半局由教练管牛棚，后援不再一投两三局", "十二队的默认棒次都按预计得分排过，最会打的人不再排在第 8 棒", "每个人都去补位：捕手和右外野手跟到一垒后面，投手跑到本垒后面", "双杀时被封杀的跑者会滑垒或让开，转传的人不再被穿过去", "下一棒在准备圈里挥棒；队友冲本垒时，她在旁边打手势，告诉队友要不要滑", "二垒审、跑垒教练和准备圈的人会给追球的守备员让路", "十二队的帽徽都不一样，枫叶队的徽章改成枫叶", "花瓣不再像球；飞行轨迹落地就消失，在白云前面也看得清", "草地有割痕，红土不再像竹席，雨天的草和土重新画过", "规定局数按赛程算，打 9 局的联赛，ERA 和 WHIP 榜不再是空的；别队自动打出来的比分，和你亲手打的水平一致", "关键时刻按比赛顺序排，名字不再写两遍", "触身球、暴投、三垒安打、双杀和延长赛的次数调到接近大联盟", "修好：被三振的打者有时走进对方的休息区", "修好：打者跑过一垒以后，绕着一垒手转圈", "修好：接杀时「出局」写在空草地上", "修好：横着拿手机时，长的解说盖住第 7 到第 9 棒", "修好：暂停时，挥棒偏差的提示还浮在上面", "修好：「还能投 115 球」这种算得太多的预计", "修好：投手卡上 Knuckleball 的名字被分数盖住", "修好：联赛首页「体力低」一栏，名字和体力条叠在一起；选队页的年份从中间断开", "修好：手机竖着拿时，外野手小得只有一个点", "修好：稳稳接住的高飞球，接杀概率也只写三四成；真正难接的球，解说才会夸", "修好：手机竖着拿时，裁判做三振手势的近景被卡片和标题盖住", "修好：手机浏览器里看不到自己的投手，只露出一顶帽子", "修好：手机上长数字挤在一起，「上一个球」最后的 ft 被屏幕边缘切掉", "修好：下雨时，贴着镜头的雨滴会变成一条粗白带闪过去", "修好：竖屏打击时，解说会压住投手的脸和球的出手点；现在它有自己的位置，在标点处换行", "修好：竖屏玩名场面时，目标牌会压住右打者的脸"]],
   ["33", "2026-12-31", "球种的分数说了算，每个版本都查得到", ["低分的球种不再那么好用：圈合得再准，弯得也少，球速也不到位，容易被认出来；分数越高弯得越多，越容易骗到挥空", "Splitter 的下坠从 20 分的 9 in 到 99 分的 33 in，挥空从 15% 到将近六成", "别的球种也按分数拉开，各有各的差法：Slider 横不动，Changeup 不够慢，4-Seam 没有上窜", "投手卡和瞄准点都写出这一球多快、弯多少、弱在哪里", "首页右下角有版本号，点开是从第一版到现在的全部更新记录，能搜，也能按版本跳", "胜率走势有了刻度：停在图上，看那一刻是谁、打了什么、胜率怎么变，点一下跳到文字直播", "文字直播按半局分开，写明谁进攻、得了几分，得分的那一条标黄；赛后也能看全场的", "名单点表头就能排序，再点反过来，点第三下还原", "设置里改过的项目会写出默认是什么，点一下换回去；也能一次全部恢复，后悔了再撤销", "剧情可以回看说过的话和选过的话，也可以自动往下播", "每一页的「返回」长得一样、位置一样，点右键或按 Esc 也是返回", "排行榜第一名的名字和数字分成两行，长名字不再挤在一起", "樱洲地图放大，来历和历届冠军排在下面，一眼看完十二座城", "关系网只写名，名字之间不再重叠", "积分榜的列重新排过，手机上不用左右拖，就能看到胜负、胜率和胜差", "手机上的名单能直接看到今天的状态和体力", "手机上的页签条看得出后面还有，切到哪一页就停在哪一页", "操作提示放到球种按钮的上面，展开更多球种时不会被盖住", "贴边的球写「刚好擦到线」「压进 1.2 cm」，不再写「碰到 不到 1 mm」", "修好：走势页上那条不知道是什么的红杠", "修好：二刀流当先发投手时，名单里找不到她", "修好：比赛还没打完，胜率就写成 100%；分出胜负的那一球，反而写成 99%", "修好：荣誉室那个看不懂的数字标记，现在写着「新」", "修好：手机上全垒打大赛的标题被切断", "修好：手机横着拿时，故事卡片的字顶到边上，排阵页最上面一排按钮切掉一点", "修好：帮助页和操作提示里，右键、中键的图标一直没有亮", "修好：报纸上写「拿下 0 分打点」；报纸和训练营的球种名改成英文，和别处一致", "修好：本场 MVP 有时给到输的一方，或者给到没有安打、靠对方失误上垒的人；现在从赢的一方里选，对方失误和暴投送来的不算她的功劳，报告页和解说说的是同一个人", "修好：赛后比分到两位数时，大数字压到队名", "修好：手机从竖屏转到横屏后，页签条两头还是灰的"]],
   ["32", "2026-12-30", "好球带和判定一致，跑者会躲球", ["打出去的球冲着跑者来，她会停、跳、低头、侧身或加速；投手和垒审也会让开", "体力到处看得到：同一种五格条加百分数，低于 60% 变红", "自动选人按对方先发、守备、体力和状态一起算，每个决定都写理由，可以撤销", "投手、守备、代打、代跑都有换人推荐，点一下就换；该换人时主画面会提醒", "好球带和判定用同一个框，球碰到一点就是好球", "离框不到 3 cm 的球有放大镜，看得清是碰到了还是差多少", "每个打席有逐球列表，编号和好球带上的圆点对应", "每一球的判定、位置、球种和球速写在好球带旁边的一张卡上", "排阵页有「预计得分」，自动棒次按它来排", "内野小飞球不会再没人接", "联赛里连投会变慢，牛棚会轮休", "投手卡上有今天的走势：球速掉了多少、被打实几次", "垒上是谁、跑多快、会不会盗垒，都直接写出来", "风向箭头跟着镜头转，停上去看高飞球会远几米或近几米", "联赛「今日」页先写谁受伤、谁累了、牛棚昨天用了谁", "存档可以存成文件或复制成文字，换电脑接着打", "手机和平板上，按住名字、数字或按钮就出说明", "可以让教练每天自动排好阵容", "比分牌标出哪队在进攻，暂停页的「投球」「对手」有内容可看", "修好：换边时记分牌和胜率停在上半局"]],
   ["31.2", "2026-12-27", "名字以名为主", ["只写一个名字的地方都写名；姓和名大小不同的地方，名大姓小", "打线、排阵、名牌、跑垒和守备的选择卡、牛棚都改了，球衣背后也印名", "修好：几个名字没换成日文写法；没开联赛时「她的故事」点了没反应"]],
@@ -18691,7 +18706,7 @@ const Cast = {
   hush(f = 0.12) { this.q = []; this.cut(f); const e = $('comm'); if (e) e.classList.remove('show'); commT = 0; },
   idle(s = 0) { return !this.cur && !this.q.length && this.T - this.free >= s; },
   busyQ() { const c = this.cur; return !!(c && (c.next || c.sp === 'q' && c.t1 - this.T > 0.4)) || this.q.some(u => (u.sp === 'q' || u.next) && u.at <= this.T + 0.3); },
-  cap(u) { if (SETTINGS.sub === false && u.sp !== 'x') return; const e = $('comm'); e.innerHTML = (u.sp === 'x' ? '' : `<i class="${u.sp}">${u.sp === 'q' ? '老秦' : '小满'}</i>`) + `<span>${/^mo\./.test(u.k) ? jT(u.cap) : u.cap}${u.tail || ''}</span>`; e.classList.add('show'); e.classList.toggle('two', LAY.m === 'll' && e.offsetHeight > 34 * LAY.k); commT = Math.max(u.dur + (u.tail ? 1.6 : 0.5), 1.5); },
+  cap(u) { if (SETTINGS.sub === false && u.sp !== 'x') return; const e = $('comm'); e.innerHTML = (u.sp === 'x' ? '' : `<i class="${u.sp}">${u.sp === 'q' ? '老秦' : '小满'}</i>`) + `<span>${/^mo\./.test(u.k) ? jT(u.cap) : u.cap}${u.tail || ''}</span>`; e.classList.add('show'); e.classList.toggle('two', LAY.m !== 'lw' && e.offsetHeight > 34 * LAY.k); commT = Math.max(u.dur + (u.tail ? 1.6 : 0.5), 1.5); },
   frame(now) {
     const d = clamp((now - (this.l ?? now)) / 1000, 0, 0.25); this.l = now; let c = this.cur; if (paused && !(c && c.test)) return void this.duck(); this.T += d;
     // 本机语音念得比估计的慢，就等它念完；念得快就早点往下走
